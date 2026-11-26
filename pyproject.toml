@@ -1,7 +1,7 @@
 [project]
 name = "offline-server"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local server that keeps counter billing and the kitchen screen running when the internet is down"
 readme = "README.md"
 authors = [
     { name = "matridapps3", email = "rohitkumar.matrid12345@gmail.com" }
@@ -9,7 +9,9 @@ authors = [
 requires-python = ">=3.14"
 dependencies = [
     "fastapi[standard]>=0.165.0",
+    "httpx>=0.28.1",
     "pydantic-settings>=2.16.3",
+    "uvicorn>=0.54.0",
 ]
 
 [project.scripts]
@@ -24,3 +26,12 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+extend-select = ["I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
