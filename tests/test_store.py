@@ -1,5 +1,5 @@
-"""The storage contract, on the memory store. A database store must pass the
-same tests: point STORE at it and run them again."""
+"""The storage contract. Every test runs twice: once on the memory store and
+once on the encrypted database store, which must behave exactly the same."""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
@@ -7,17 +7,22 @@ from pathlib import Path
 
 import pytest
 
+from offline_server.db import SqliteBillStore, open_db
 from offline_server.schemas import OfflineBill
 from offline_server.store import MemoryBillStore
 
-STORE = MemoryBillStore
 RAW = json.loads((Path(__file__).parent / "fixtures" / "pos_bills.json").read_text())
 BILLS = [OfflineBill.model_validate(b) for b in RAW[:6]]
 
 
-@pytest.fixture
-def store():
-    s = STORE()
+@pytest.fixture(params=["memory", "sqlite"])
+def store(request, tmp_path):
+    if request.param == "memory":
+        s = MemoryBillStore()
+    else:
+        conn = open_db(str(tmp_path / "bills.db"), "test-key")
+        request.addfinalizer(conn.close)
+        s = SqliteBillStore(conn)
     # Saved out of order on purpose: answers must still come oldest first.
     for bill in reversed(BILLS):
         s.add(bill)
@@ -93,3 +98,42 @@ def test_kitchen_progress_and_sync_progress_are_separate(store):
     assert store.get(ref).sync_state == "waiting"
     store.mark_sent(ref, order_id=5)
     assert store.get(ref).kitchen_status == "done"
+
+
+def test_oldest_waiting_is_the_earliest_unsent_bill(store):
+    assert store.oldest_waiting() == BILLS[0].placed_at
+    for b in BILLS:
+        store.mark_sent(b.ref, order_id=1)
+    assert store.oldest_waiting() is None
+
+
+def test_cleanup_deletes_only_old_sent_bills_the_kitchen_finished(store):
+    from datetime import UTC, datetime, timedelta
+
+    sent_done, sent_cooking, waiting, rejected = BILLS[0].ref, BILLS[1].ref, BILLS[2].ref, BILLS[3].ref
+    store.mark_sent(sent_done, order_id=1)
+    store.set_kitchen_status(sent_done, "done")
+    store.mark_sent(sent_cooking, order_id=2)
+    store.set_kitchen_status(waiting, "done")
+    store.mark_rejected(rejected, "no")
+    store.set_kitchen_status(rejected, "done")
+    # Nothing is old enough yet.
+    assert store.purge_sent(datetime.now(UTC) - timedelta(days=1)) == 0
+    # From the future, only the sent and finished bill goes.
+    assert store.purge_sent(datetime.now(UTC) + timedelta(seconds=5)) == 1
+    assert store.get(sent_done) is None
+    for ref in (sent_cooking, waiting, rejected):
+        assert store.get(ref) is not None
+
+
+def test_the_catalogue_copy_is_kept_as_sent_and_replaced_whole(store):
+    from datetime import UTC, datetime
+
+    assert store.load_catalog("menu") is None
+    first = {"items": [{"id": 1, "name": "Masala Chai"}], "variants": {}}
+    when = datetime.now(UTC)
+    store.save_catalog("menu", first, when)
+    body, fetched = store.load_catalog("menu")
+    assert body == first and fetched == when
+    store.save_catalog("menu", {"items": []}, when)
+    assert store.load_catalog("menu")[0] == {"items": []}

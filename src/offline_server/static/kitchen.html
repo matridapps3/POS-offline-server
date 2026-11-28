@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kitchen (offline)</title>
+<style>
+  :root {
+    --bg: #f4f1ea; --panel: #ffffff; --ink: #1c1a17; --soft: #6b655c; --line: #e2ddd2;
+    --new: #d94f30; --cook: #e0a100; --ready: #1f9d63; --warn: #b3261e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--ink); color: #fff; position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  .pill { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: #444; }
+  .pill.online { background: var(--ready); }
+  .pill.offline { background: var(--new); }
+  .board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; }
+  @media (max-width: 760px) { .board { grid-template-columns: 1fr; } }
+  .col h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; margin: 4px 4px 8px; color: var(--soft); display: flex; justify-content: space-between; }
+  .ticket { background: var(--panel); border: 1px solid var(--line); border-left: 6px solid var(--new); border-radius: 10px; padding: 12px; margin-bottom: 10px; }
+  .ticket.preparing { border-left-color: var(--cook); }
+  .ticket.ready { border-left-color: var(--ready); }
+  .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .ref { font-weight: 800; font-size: 17px; }
+  .age { color: var(--soft); font-size: 13px; }
+  .who { color: var(--soft); font-size: 13px; margin-top: 2px; }
+  ul { list-style: none; padding: 0; margin: 10px 0; }
+  li { padding: 4px 0; border-top: 1px dashed var(--line); }
+  li:first-child { border-top: 0; }
+  .qty { font-weight: 800; margin-right: 6px; }
+  .extra { color: var(--soft); font-size: 13px; }
+  .note { background: #fff6dd; border-radius: 6px; padding: 6px 8px; font-size: 13px; margin-top: 6px; }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 8px; padding: 12px; width: 100%; color: #fff; background: var(--new); cursor: pointer; min-height: 44px; }
+  button.preparing { background: var(--cook); color: var(--ink); }
+  button.ready { background: var(--ready); }
+  button:disabled { opacity: .5; }
+  .empty { color: var(--soft); text-align: center; padding: 24px 8px; }
+  .msg { margin: 12px; padding: 12px 14px; border-radius: 10px; background: #fde8e6; color: var(--warn); font-weight: 600; }
+  .login { max-width: 360px; margin: 48px auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .login h2 { margin: 0 0 6px; font-size: 18px; }
+  .login p { margin: 0 0 14px; color: var(--soft); }
+  .login input { width: 100%; font: inherit; padding: 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Kitchen orders (offline)</h1>
+  <span id="mode" class="pill">Checking</span>
+</header>
+
+<div id="problem" class="msg" hidden></div>
+
+<form id="login" class="login" hidden>
+  <h2>Kitchen password</h2>
+  <p>Ask the counter for the kitchen password set on the counter PC.</p>
+  <input id="pw" type="password" autocomplete="current-password" placeholder="Password" required>
+  <button type="submit">Open the kitchen screen</button>
+</form>
+
+<main id="board" class="board" hidden>
+  <section class="col"><h2>New <span id="n-new">0</span></h2><div id="c-new"></div></section>
+  <section class="col"><h2>Preparing <span id="n-preparing">0</span></h2><div id="c-preparing"></div></section>
+  <section class="col"><h2>Ready <span id="n-ready">0</span></h2><div id="c-ready"></div></section>
+</main>
+
+<script>
+  // The next step for each column, and what its button says.
+  const NEXT = { new: ["preparing", "Start cooking"], preparing: ["ready", "Mark ready"], ready: ["done", "Served"] };
+  const KEY = "ctc_kitchen_pw";
+  const $ = (id) => document.getElementById(id);
+  let password = "";
+  try { password = localStorage.getItem(KEY) || ""; } catch (e) { password = ""; }
+
+  async function call(path, options = {}) {
+    const res = await fetch(path, {
+      ...options,
+      headers: { "content-type": "application/json", "x-offline-password": password, ...(options.headers || {}) },
+    });
+    if (res.status === 401) { showLogin(); throw new Error("password"); }
+    if (res.status === 403) {
+      showProblem("The counter PC has no kitchen password set yet. Set LAN_PASSWORD on the counter PC, then reload.");
+      throw new Error("closed");
+    }
+    return res;
+  }
+
+  function showLogin() { $("board").hidden = true; $("login").hidden = false; $("pw").focus(); }
+  function showProblem(text) { $("problem").textContent = text; $("problem").hidden = !text; }
+
+  function minutesAgo(iso) {
+    const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    return m < 1 ? "just now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  }
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function ticketCard(t) {
+    const card = el("div", `ticket ${t.status}`);
+    const top = el("div", "top");
+    top.append(el("span", "ref", t.invoice_no || t.ref), el("span", "age", minutesAgo(t.placed_at)));
+    card.append(top);
+    if (t.customer_name) card.append(el("div", "who", t.customer_name));
+    const list = el("ul");
+    for (const l of t.lines) {
+      const li = el("li");
+      li.append(el("span", "qty", `${l.qty}x`), document.createTextNode(l.name));
+      if (l.addons.length) li.append(el("div", "extra", l.addons.join(", ")));
+      if (l.note) li.append(el("div", "note", l.note));
+      list.append(li);
+    }
+    card.append(list);
+    if (t.note) card.append(el("div", "note", t.note));
+    const [to, label] = NEXT[t.status];
+    const btn = el("button", t.status, label);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await call(`/kitchen/orders/${encodeURIComponent(t.ref)}/status`, { method: "POST", body: JSON.stringify({ status: to }) });
+      } catch (e) { /* shown already */ }
+      refresh();
+    };
+    card.append(btn);
+    return card;
+  }
+
+  async function refresh() {
+    try {
+      const [statusRes, ordersRes] = await Promise.all([call("/status"), call("/kitchen/orders")]);
+      const s = await statusRes.json();
+      const pill = $("mode");
+      pill.className = `pill ${s.mode}`;
+      pill.textContent = s.mode === "online" ? "Internet up" : s.mode === "offline" ? "Internet down" : "Checking";
+      const tickets = await ordersRes.json();
+      for (const col of ["new", "preparing", "ready"]) {
+        const box = $(`c-${col}`);
+        const mine = tickets.filter((t) => t.status === col);
+        box.replaceChildren(...(mine.length ? mine.map(ticketCard) : [el("div", "empty", "Nothing here")]));
+        $(`n-${col}`).textContent = mine.length;
+      }
+      showProblem("");
+      $("login").hidden = true;
+      $("board").hidden = false;
+    } catch (e) {
+      if (e.message !== "password" && e.message !== "closed") {
+        showProblem("Cannot reach the counter PC. Check that it is on and on the same Wi-Fi.");
+      }
+    }
+  }
+
+  $("login").onsubmit = (e) => {
+    e.preventDefault();
+    password = $("pw").value;
+    try { localStorage.setItem(KEY, password); } catch (err) { /* private mode: keep it for this visit */ }
+    refresh();
+  };
+
+  refresh();
+  setInterval(refresh, 4000);
+</script>
+</body>
+</html>

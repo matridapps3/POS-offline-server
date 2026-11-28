@@ -8,6 +8,7 @@ sure the first send landed.
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
+from .. import catalog
 from ..schemas import OfflineBill, SavedBill
 
 router = APIRouter()
@@ -17,7 +18,9 @@ router = APIRouter()
 def save_order(bill: OfflineBill, request: Request, response: Response):
     store = request.app.state.store
     if store.add(bill):
-        return SavedBill(ref=bill.ref, replay=False, placed_at=bill.placed_at)
+        copy = catalog.load(store)
+        warnings = catalog.price_drift(copy["menu"], bill) if copy else []
+        return SavedBill(ref=bill.ref, replay=False, placed_at=bill.placed_at, warnings=warnings)
 
     had = store.get(bill.ref)
     if had is not None and had.bill != bill:

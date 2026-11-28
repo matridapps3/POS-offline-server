@@ -44,6 +44,8 @@ class StoredBill:
     order_id: int | None = None
     # Why Railway refused it, for the owner to read.
     reject_reason: str | None = None
+    # When Railway confirmed it, so cleanup can tell an old sent bill.
+    synced_at: datetime | None = None
 
 
 class BillStore(Protocol):
@@ -84,6 +86,24 @@ class BillStore(Protocol):
         ends on (unchanged when the move was backwards), or None if no such bill."""
         ...
 
+    def oldest_waiting(self) -> datetime | None:
+        """When the oldest bill still waiting for Railway was placed, or None."""
+        ...
+
+    def purge_sent(self, before: datetime) -> int:
+        """Delete bills Railway confirmed before `before` that the kitchen has
+        finished. Waiting and rejected bills are never deleted. Answers how many."""
+        ...
+
+    def save_catalog(self, kind: str, body: dict, fetched_at: datetime) -> None:
+        """Keep the latest copy of one part of the live catalogue (the menu, the
+        tables, the bill settings) exactly as Railway sent it."""
+        ...
+
+    def load_catalog(self, kind: str) -> tuple[dict, datetime] | None:
+        """The saved copy and when it was fetched, or None if never fetched."""
+        ...
+
 
 def is_forward(current: KitchenStatus, wanted: KitchenStatus) -> bool:
     """True when `wanted` is later than `current` in the kitchen steps."""
@@ -99,6 +119,7 @@ class MemoryBillStore:
 
     def __init__(self) -> None:
         self._rows: dict[str, StoredBill] = {}
+        self._catalog: dict[str, tuple[dict, datetime]] = {}
         # FastAPI runs plain route functions on several threads at once, and
         # the sync loop runs beside them, so every read and write is locked.
         self._lock = threading.Lock()
@@ -127,7 +148,9 @@ class MemoryBillStore:
         with self._lock:
             row = self._rows.get(ref)
             if row is not None:
-                self._rows[ref] = replace(row, sync_state="sent", order_id=order_id, reject_reason=None)
+                self._rows[ref] = replace(
+                    row, sync_state="sent", order_id=order_id, reject_reason=None, synced_at=datetime.now(UTC)
+                )
 
     def mark_rejected(self, ref: str, reason: str) -> None:
         with self._lock:
@@ -152,3 +175,30 @@ class MemoryBillStore:
                 self._rows[ref] = replace(row, kitchen_status=status)
                 return status
             return row.kitchen_status
+
+    def oldest_waiting(self) -> datetime | None:
+        with self._lock:
+            times = [r.bill.placed_at for r in self._rows.values() if r.sync_state == "waiting"]
+            return min(times) if times else None
+
+    def purge_sent(self, before: datetime) -> int:
+        with self._lock:
+            old = [
+                ref
+                for ref, r in self._rows.items()
+                if r.sync_state == "sent"
+                and r.kitchen_status == "done"
+                and r.synced_at
+                and r.synced_at < before
+            ]
+            for ref in old:
+                del self._rows[ref]
+            return len(old)
+
+    def save_catalog(self, kind: str, body: dict, fetched_at: datetime) -> None:
+        with self._lock:
+            self._catalog[kind] = (body, fetched_at)
+
+    def load_catalog(self, kind: str) -> tuple[dict, datetime] | None:
+        with self._lock:
+            return self._catalog.get(kind)

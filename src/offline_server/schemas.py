@@ -112,3 +112,6 @@ class SavedBill(BaseModel):
     ref: str
     replay: bool
     placed_at: datetime
+    # Prices the menu copy disagrees with, in Railway's own words. The bill is
+    # kept either way; this is for the counter to see now, not after the outage.
+    warnings: list[str] = []

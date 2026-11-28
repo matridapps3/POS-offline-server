@@ -1,20 +1,39 @@
 import asyncio
 import contextlib
+import hmac
 import logging
+import sys
 from contextlib import asynccontextmanager
 
 import httpx
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from .config import Settings, settings
+from .catalog import CatalogTracker, catalog_loop
+from .config import HOME, Settings, settings
+from .db import SqliteBillStore, open_db
 from .health import HealthMonitor, watch
+from .housekeeping import cleanup_loop
+from .routes.catalog import router as catalog_router
 from .routes.kitchen import router as kitchen_router
+from .routes.kitchen_page import router as kitchen_page_router
 from .routes.orders import router as orders_router
 from .routes.status import router as status_router
-from .store import BillStore, MemoryBillStore
+from .secrets_store import apply_stored_secrets, secret_command
+from .store import BillStore
 from .sync import SyncTracker, sync_loop
+
+log = logging.getLogger("offline_server")
+
+# Calls from this PC itself are always let in. "testclient" is what FastAPI's
+# test client calls itself.
+LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
+# The kitchen page itself holds no data, so a tablet can load it and then be
+# asked for the password; everything it fetches afterwards needs the password.
+OPEN_TO_LAN = {"/kitchen"}
+PASSWORD_HEADER = "x-offline-password"
 
 
 def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
@@ -25,6 +44,15 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
         # Runs once when the server starts (before yield) and once when it
         # stops (after). Both background jobs need Railway's address; sending
         # bills also needs the key.
+        # No store handed in means the real server: open the encrypted
+        # database now, at start, and close it again at shutdown. Opened here
+        # rather than when the file is imported, so importing the app (as the
+        # tests do) never touches the counter's database.
+        conn = None
+        if app.state.store is None:
+            conn = open_db(config.db_file, config.db_key)
+            app.state.store = SqliteBillStore(conn)
+            log.info("database opened at %s", config.db_file)
         tasks: list[asyncio.Task] = []
         client = httpx.AsyncClient()
         if config.main_server:
@@ -39,6 +67,22 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
                     )
                 )
             )
+        # The menu copy needs Railway's address and the key, like sending does.
+        if app.state.sync_enabled:
+            tasks.append(
+                asyncio.create_task(
+                    catalog_loop(
+                        app.state.monitor,
+                        app.state.store,
+                        client,
+                        app.state.catalog,
+                        base_url=config.main_server,
+                        key=config.offline_server_key,
+                        interval=config.catalog_interval_seconds,
+                    )
+                )
+            )
+        tasks.append(asyncio.create_task(cleanup_loop(app.state.store, config.cleanup_after_days)))
         if app.state.sync_enabled:
             tasks.append(
                 asyncio.create_task(
@@ -62,27 +106,53 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         await client.aclose()
+        if conn is not None:
+            conn.close()
 
     app = FastAPI(title="CTC offline server", lifespan=lifespan)
     app.state.monitor = HealthMonitor(switch_after=config.health_switch_after)
-    app.state.store = store if store is not None else MemoryBillStore()
+    # Tests hand in a MemoryBillStore; the real server opens the database in
+    # lifespan above.
+    app.state.store = store
     app.state.sync = SyncTracker()
+    app.state.catalog = CatalogTracker()
+    app.state.config = config
     app.state.sync_enabled = bool(config.main_server and config.offline_server_key)
 
     # Lets the live POS website call this server from the browser. Private
     # network: Chrome asks a public HTTPS site for this extra permission
     # before it may call localhost or a Wi-Fi address.
+    # Another device on the cafe Wi-Fi (the kitchen tablet) must show the LAN
+    # password; with none set, only this PC is answered at all. Without this,
+    # anyone on the Wi-Fi could read the day's bills or add one.
+    @app.middleware("http")
+    async def lan_guard(request: Request, call_next):
+        host = request.client.host if request.client else ""
+        if host in LOOPBACK or request.method == "OPTIONS" or request.url.path in OPEN_TO_LAN:
+            return await call_next(request)
+        if not config.lan_password:
+            return JSONResponse(
+                {"detail": "This server only answers its own PC. Set LAN_PASSWORD to let other devices in."},
+                status_code=403,
+            )
+        shown = request.headers.get(PASSWORD_HEADER, "")
+        if not hmac.compare_digest(shown.encode(), config.lan_password.encode()):
+            return JSONResponse({"detail": "Wrong or missing password"}, status_code=401)
+        return await call_next(request)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=config.cors_origin_list,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["content-type", "authorization"],
+        allow_headers=["content-type", "authorization", PASSWORD_HEADER],
         allow_private_network=True,
     )
 
     app.include_router(status_router)
     app.include_router(orders_router)
     app.include_router(kitchen_router)
+    app.include_router(kitchen_page_router)
+    app.include_router(catalog_router)
     return app
 
 
@@ -90,8 +160,29 @@ app = create_app(settings)
 
 
 def startServer():
-    """What the offline-server command runs: the counter PC's way to start."""
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    """What the offline-server command runs: the counter PC's way to start.
+
+    `offline-server secret ...` manages the stored secrets instead (see
+    secrets_store.py); anything else starts the server.
+    """
+    if len(sys.argv) > 1 and sys.argv[1] == "secret":
+        sys.exit(secret_command(sys.argv[2:]))
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    if getattr(sys, "frozen", False):
+        # Installed, the program runs with no window, so it writes a log file
+        # beside itself instead, a fresh one each week.
+        from logging.handlers import TimedRotatingFileHandler
+
+        (HOME / "logs").mkdir(exist_ok=True)
+        handlers = [TimedRotatingFileHandler(HOME / "logs" / "offline-server.log", when="W0", backupCount=8)]
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers
+    )
+    stored = apply_stored_secrets(settings)
+    if stored:
+        logging.getLogger("offline_server").info(
+            "secrets from Windows Credential Manager: %s", ", ".join(stored)
+        )
     # httpx logs every request, which is one line per health check every few
     # seconds; only its problems are worth keeping. Switches log on their own.
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -99,4 +190,10 @@ def startServer():
         logging.getLogger("offline_server").warning(
             "OFFLINE_SERVER_KEY is not set: bills will be kept here but never sent to Railway"
         )
-    uvicorn.run(app, host=settings.host, port=settings.port)
+    # The Railway key may have just come from Credential Manager, after the
+    # app was built, so whether sending is on is decided again here.
+    app.state.sync_enabled = bool(settings.main_server and settings.offline_server_key)
+    # Installed with no window there is no console to print to, so uvicorn
+    # logs through the file set up above.
+    log_config = None if getattr(sys, "frozen", False) else uvicorn.config.LOGGING_CONFIG
+    uvicorn.run(app, host=settings.host, port=settings.port, log_config=log_config)

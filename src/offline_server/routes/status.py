@@ -9,6 +9,8 @@ from importlib.metadata import version
 
 from fastapi import APIRouter, Request
 
+from ..db import SCHEMA_VERSION
+from ..housekeeping import stuck_report
 from ..schemas import BILL_FORMAT
 
 router = APIRouter()
@@ -35,9 +37,21 @@ def status(request: Request):
         "sync_enabled": request.app.state.sync_enabled,
         "last_sync_at": sync.last_success_at,
         "last_sync_error": sync.last_error,
+        # Bills waiting far too long while online, or refused by Railway.
+        **stuck_report(store, monitor, request.app.state.config.stuck_after_minutes),
+        # The menu copy: when it last arrived, and why it did not if it failed.
+        "catalog_fetched_at": request.app.state.catalog.last_success_at or _saved_catalog_time(store),
+        "catalog_error": request.app.state.catalog.last_error,
         "version": VERSION,
+        # The POS compares this with its own, and warns if they differ.
         "bill_format": BILL_FORMAT,
+        "schema_version": SCHEMA_VERSION,
     }
+
+
+def _saved_catalog_time(store):
+    saved = store.load_catalog("menu")
+    return saved[1] if saved else None
 
 
 @router.get("/status/rejected")

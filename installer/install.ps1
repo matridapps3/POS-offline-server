@@ -1,0 +1,98 @@
+# Install the CTC offline server on the counter PC.
+#
+# Run from inside the "CTC Offline Server" folder made by build.ps1:
+#   powershell -ExecutionPolicy Bypass -File install.ps1
+#
+# For the Windows user who signs in at the counter. Needs no administrator.
+# It copies the program to that user's AppData, stores the three secrets in
+# Windows Credential Manager, writes the plain settings to .env, and starts the
+# server now and every time that user signs in. Running it again updates the
+# program and keeps the database, the settings and the secrets.
+
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+$app = Join-Path $env:LOCALAPPDATA "CTC Offline Server"
+$tool = Join-Path $app "offline-server-tool.exe"
+$server = Join-Path $app "offline-server.exe"
+$task = "CTC Offline Server"
+
+Write-Host "Installing to $app"
+
+# Stop a running copy first, so its files can be replaced.
+Get-Process -Name "offline-server" -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 1
+
+New-Item -ItemType Directory -Force $app | Out-Null
+# The program files. The database (data\), the logs and .env are not in the
+# build, so an update never touches them.
+Get-ChildItem $here -Exclude "data", "logs", ".env" | Copy-Item -Destination $app -Recurse -Force
+
+# ---- settings that are not secret
+$envFile = Join-Path $app ".env"
+if (-not (Test-Path $envFile)) {
+  $cors = Read-Host "The live POS address, e.g. https://pos.example.com (Enter to skip)"
+  $lines = @(
+    "MAIN_SERVER_URL=https://ctcserver.up.railway.app",
+    "HOST=127.0.0.1",
+    "PORT=8765",
+    "DB_PATH=data/offline.db",
+    "CORS_ORIGINS=$cors"
+  )
+  Set-Content -Path $envFile -Value $lines -Encoding utf8
+  Write-Host "Settings written to $envFile"
+} else {
+  Write-Host "Keeping the existing settings in $envFile"
+}
+
+# ---- secrets, in Windows Credential Manager
+$status = & $tool secret status
+if ($status -match "db_key: not stored") {
+  & $tool secret set db_key --generate
+  Write-Host ""
+  Write-Host "IMPORTANT: write the database key down and keep it somewhere safe."
+  Write-Host "Without it the saved bills can never be read. It is:"
+  & $tool secret show db_key
+  Write-Host ""
+  Read-Host "Press Enter once it is written down"
+} else {
+  Write-Host "The database key is already stored."
+}
+if ($status -match "offline_server_key: not stored") {
+  Write-Host "Paste the OFFLINE_SERVER_KEY value set on Railway (input is hidden)."
+  & $tool secret set offline_server_key
+}
+if ($status -match "lan_password: not stored") {
+  $answer = Read-Host "Will a kitchen tablet use this server over Wi-Fi? (y/n)"
+  if ($answer -match "^[yY]") {
+    Write-Host "Choose the kitchen password (input is hidden)."
+    & $tool secret set lan_password
+    # Let devices on the Wi-Fi reach it.
+    (Get-Content $envFile) -replace "^HOST=.*", "HOST=0.0.0.0" | Set-Content $envFile -Encoding utf8
+    Write-Host "Windows may ask to allow offline-server through the firewall: allow it on Private networks only."
+  }
+}
+
+# ---- start with Windows, for this user
+$action = New-ScheduledTaskAction -Execute $server -WorkingDirectory $app
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+Start-ScheduledTask -TaskName $task
+
+# ---- check it answers
+$ok = $false
+for ($i = 0; $i -lt 20; $i++) {
+  Start-Sleep -Seconds 1
+  try {
+    $s = Invoke-RestMethod -Uri "http://127.0.0.1:8765/status" -TimeoutSec 2
+    if ($s.alive) { $ok = $true; break }
+  } catch {}
+}
+if ($ok) {
+  Write-Host "The offline server is running: http://127.0.0.1:8765/status"
+  Write-Host "Kitchen screen on the tablet: http://<this PC's address>:8765/kitchen"
+} else {
+  Write-Host "The server did not answer. Look in $app\logs\offline-server.log"
+  exit 1
+}

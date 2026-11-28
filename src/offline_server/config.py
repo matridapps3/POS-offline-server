@@ -5,17 +5,37 @@ no .env at all. It then simply cannot see the main server, and says so on
 /status, rather than refusing to start the counter's billing.
 """
 
+import os
+import sys
+from pathlib import Path
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _home() -> Path:
+    """The folder the server keeps its .env, database and logs in: CTC_OFFLINE_HOME
+    if set, next to the program once installed, else the folder it was started from."""
+    if os.environ.get("CTC_OFFLINE_HOME"):
+        return Path(os.environ["CTC_OFFLINE_HOME"])
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path.cwd()
+
+
+HOME = _home()
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=HOME / ".env", extra="ignore")
 
     # Where this server listens. 127.0.0.1 is the counter PC only; the kitchen
     # device on the Wi-Fi needs 0.0.0.0, decided after the browser test.
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1, le=65535)
+
+    db_path: str = "data/offline.db"
+    db_key: str = ""
 
     # The main server on Railway. Left empty, the watcher stays off and the
     # mode stays "unknown", which is what the tests want.
@@ -41,6 +61,28 @@ class Settings(BaseSettings):
     sync_interval_seconds: float = Field(default=10, gt=0)
     sync_batch_size: int = Field(default=50, ge=1, le=200)
     sync_max_backoff_seconds: float = Field(default=300, gt=0)
+
+    # The menu, tables and bill settings copied from Railway, refreshed this
+    # often while online.
+    catalog_interval_seconds: float = Field(default=300, gt=0)
+
+    # Synced bills the kitchen finished are deleted after this many days.
+    # Waiting and refused bills are never deleted.
+    cleanup_after_days: float = Field(default=30, gt=0)
+
+    # A bill still waiting this long while the internet is up counts as stuck
+    # and is flagged on /status.
+    stuck_after_minutes: float = Field(default=30, gt=0)
+
+    # Devices other than this PC itself (the kitchen tablet on the Wi-Fi) must
+    # give this password. Empty means only this PC can use the server at all.
+    lan_password: str = ""
+
+    @property
+    def db_file(self) -> str:
+        """db_path, with a relative path taken from the server's home folder."""
+        p = Path(self.db_path)
+        return str(p if p.is_absolute() else HOME / p)
 
     @property
     def main_server(self) -> str:
