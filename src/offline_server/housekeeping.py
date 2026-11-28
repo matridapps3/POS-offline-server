@@ -22,7 +22,7 @@ CLEANUP_EVERY_SECONDS = 6 * 3600
 
 
 def cleanup_once(store: BillStore, keep_days: float, now: datetime | None = None) -> int:
-    """Delete sent, finished bills older than keep_days. Answers how many."""
+    """Delete synced bills older than keep_days, tapped in the kitchen or not. Answers how many."""
     before = (now or datetime.now(UTC)) - timedelta(days=keep_days)
     gone = store.purge_sent(before)
     if gone:
