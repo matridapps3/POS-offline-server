@@ -20,7 +20,7 @@ def save_order(bill: OfflineBill, request: Request, response: Response):
         return SavedBill(ref=bill.ref, replay=False, placed_at=bill.placed_at)
 
     had = store.get(bill.ref)
-    if had is not None and had != bill:
+    if had is not None and had.bill != bill:
         # Same ref, different bill: the till's counter was reset or two tills
         # share an id. Keeping either silently would lose money from the books.
         raise HTTPException(

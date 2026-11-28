@@ -1,7 +1,8 @@
 """GET /status: the one call the POS and kitchen screen poll.
+GET /status/rejected: bills Railway refused, for the owner to check.
 
-It answers even when everything else is wrong, so "no answer" always means
-this server itself is down, never that it is merely unsure about Railway.
+/status answers even when everything else is wrong, so "no answer" always
+means this server itself is down, never that it is merely unsure about Railway.
 """
 
 from importlib.metadata import version
@@ -19,6 +20,7 @@ VERSION = version("offline-server")
 def status(request: Request):
     monitor = request.app.state.monitor
     store = request.app.state.store
+    sync = request.app.state.sync
     return {
         "alive": True,
         # online / offline / unknown: what the watcher last decided about Railway.
@@ -26,7 +28,27 @@ def status(request: Request):
         "mode_since": monitor.mode_since,
         "last_check_at": monitor.last_check_at,
         "last_ok_at": monitor.last_ok_at,
-        "waiting_bills": store.count_waiting(),
+        "waiting_bills": store.count("waiting"),
+        "sent_bills": store.count("sent"),
+        "rejected_bills": store.count("rejected"),
+        # False when no key is set: bills are kept but never sent.
+        "sync_enabled": request.app.state.sync_enabled,
+        "last_sync_at": sync.last_success_at,
+        "last_sync_error": sync.last_error,
         "version": VERSION,
         "bill_format": BILL_FORMAT,
     }
+
+
+@router.get("/status/rejected")
+def rejected(request: Request):
+    return [
+        {
+            "ref": row.bill.ref,
+            "invoice_no": row.bill.invoice_no,
+            "placed_at": row.bill.placed_at,
+            "total_paise": row.bill.totals.total_paise,
+            "reason": row.reject_reason,
+        }
+        for row in request.app.state.store.rejected()
+    ]

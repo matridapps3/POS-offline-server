@@ -31,6 +31,17 @@ class Settings(BaseSettings):
     # POS address, and a local POS address while developing.
     cors_origins: str = ""
 
+    # The secret this server shows Railway when it sends bills. Must match
+    # OFFLINE_SERVER_KEY on Railway. Left empty, bills are kept but never sent.
+    offline_server_key: str = ""
+
+    # Sync: how often to look for waiting bills while online, how many to send
+    # at once (Railway takes 200 at most), and the longest wait between
+    # retries after a failed send.
+    sync_interval_seconds: float = Field(default=10, gt=0)
+    sync_batch_size: int = Field(default=50, ge=1, le=200)
+    sync_max_backoff_seconds: float = Field(default=300, gt=0)
+
     @property
     def main_server(self) -> str:
         """The main server address without a trailing slash."""
