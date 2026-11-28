@@ -10,7 +10,7 @@ Kitchen progress stays on this server; Railway stores offline bills as
 already closed, since the food is long served by the time they reach it.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel
@@ -64,7 +64,8 @@ def ticket(row: StoredBill) -> Ticket:
 
 @router.get("/orders", response_model=list[Ticket])
 def open_orders(request: Request):
-    return [ticket(row) for row in request.app.state.store.kitchen_open()]
+    since = datetime.now(UTC) - timedelta(hours=request.app.state.config.kitchen_window_hours)
+    return [ticket(row) for row in request.app.state.store.kitchen_open(since)]
 
 
 @router.post("/orders/{ref}/status", response_model=StatusAnswer)

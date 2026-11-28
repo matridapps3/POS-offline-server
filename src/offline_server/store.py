@@ -77,8 +77,10 @@ class BillStore(Protocol):
         """Every refused bill, oldest first, for the owner to check."""
         ...
 
-    def kitchen_open(self) -> list[StoredBill]:
-        """Bills the kitchen has not marked done, oldest first."""
+    def kitchen_open(self, since: datetime | None = None) -> list[StoredBill]:
+        """Bills the kitchen has not marked done, oldest first. With `since`,
+        only bills placed from then on: a ticket nobody tapped days ago is not
+        food anyone is still waiting for."""
         ...
 
     def set_kitchen_status(self, ref: str, status: KitchenStatus) -> KitchenStatus | None:
@@ -91,8 +93,14 @@ class BillStore(Protocol):
         ...
 
     def purge_sent(self, before: datetime) -> int:
-        """Delete bills Railway confirmed before `before` that the kitchen has
-        finished. Waiting and rejected bills are never deleted. Answers how many."""
+        """Delete bills Railway confirmed before `before`, finished in the
+        kitchen or not (by then the food is long served and Railway holds the
+        record). Waiting and rejected bills are never deleted. Answers how many."""
+        ...
+
+    def requeue(self, ref: str) -> bool:
+        """Put a refused bill back in line to be sent again, once whatever made
+        Railway refuse it is put right. True if it was refused and now waits."""
         ...
 
     def save_catalog(self, kind: str, body: dict, fetched_at: datetime) -> None:
@@ -162,9 +170,14 @@ class MemoryBillStore:
         with self._lock:
             return sorted((r for r in self._rows.values() if r.sync_state == "rejected"), key=_oldest_first)
 
-    def kitchen_open(self) -> list[StoredBill]:
+    def kitchen_open(self, since: datetime | None = None) -> list[StoredBill]:
         with self._lock:
-            return sorted((r for r in self._rows.values() if r.kitchen_status != "done"), key=_oldest_first)
+            rows = (
+                r
+                for r in self._rows.values()
+                if r.kitchen_status != "done" and (since is None or r.bill.placed_at >= since)
+            )
+            return sorted(rows, key=_oldest_first)
 
     def set_kitchen_status(self, ref: str, status: KitchenStatus) -> KitchenStatus | None:
         with self._lock:
@@ -186,14 +199,19 @@ class MemoryBillStore:
             old = [
                 ref
                 for ref, r in self._rows.items()
-                if r.sync_state == "sent"
-                and r.kitchen_status == "done"
-                and r.synced_at
-                and r.synced_at < before
+                if r.sync_state == "sent" and r.synced_at and r.synced_at < before
             ]
             for ref in old:
                 del self._rows[ref]
             return len(old)
+
+    def requeue(self, ref: str) -> bool:
+        with self._lock:
+            row = self._rows.get(ref)
+            if row is None or row.sync_state != "rejected":
+                return False
+            self._rows[ref] = replace(row, sync_state="waiting", reject_reason=None)
+            return True
 
     def save_catalog(self, kind: str, body: dict, fetched_at: datetime) -> None:
         with self._lock:

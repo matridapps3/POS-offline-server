@@ -7,7 +7,7 @@ means this server itself is down, never that it is merely unsure about Railway.
 
 from importlib.metadata import version
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from ..db import SCHEMA_VERSION
 from ..housekeeping import stuck_report
@@ -52,6 +52,15 @@ def status(request: Request):
 def _saved_catalog_time(store):
     saved = store.load_catalog("menu")
     return saved[1] if saved else None
+
+
+@router.post("/status/rejected/{ref}/retry")
+def retry_rejected(ref: str, request: Request):
+    """Send a refused bill again, once whatever made Railway refuse it is put
+    right. Without this a refused bill could only ever sit here."""
+    if not request.app.state.store.requeue(ref):
+        raise HTTPException(status_code=404, detail=f"{ref} is not a refused bill on this server")
+    return {"ref": ref, "sync_state": "waiting"}
 
 
 @router.get("/status/rejected")

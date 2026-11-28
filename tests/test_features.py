@@ -214,3 +214,97 @@ def test_cleanup_removes_only_what_is_old_enough():
     assert cleanup_once(store, keep_days=30) == 0
     assert cleanup_once(store, keep_days=30, now=datetime.now(UTC) + timedelta(days=31)) == 1
     assert store.get(BILL.ref) is None
+
+
+# ------------------------------------------------------------------ staying alive
+
+
+def test_a_wifi_login_page_counts_as_no_internet_not_a_crash():
+    from offline_server.health import check_once
+
+    async def go(answer):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: answer)) as client:
+            return await check_once(client, BASE, 1)
+
+    assert asyncio.run(go(httpx.Response(200, json=["not", "health"]))) is False
+    assert asyncio.run(go(httpx.Response(200, json="ok"))) is False
+    assert asyncio.run(go(httpx.Response(200, text="<html>Hotel Wi-Fi login</html>"))) is False
+    assert asyncio.run(go(httpx.Response(200, json={"ok": True}))) is True
+
+
+def test_sending_survives_an_unexpected_error_and_tries_again():
+    from offline_server.sync import SyncTracker, sync_loop
+
+    store = MemoryBillStore()
+    store.add(BILL)
+    calls = {"n": 0}
+    real_mark_sent = store.mark_sent
+
+    def flaky(ref, order_id):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk full")
+        real_mark_sent(ref, order_id)
+
+    store.mark_sent = flaky
+
+    def railway(request):
+        body = json.loads(request.content)
+        return httpx.Response(
+            200, json={"results": [{"ref": b["ref"], "ok": True, "order_id": 9} for b in body["bills"]]}
+        )
+
+    monitor = HealthMonitor(switch_after=1)
+    monitor.record(True)
+    tracker = SyncTracker()
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(railway)) as client:
+            task = asyncio.create_task(
+                sync_loop(
+                    monitor,
+                    store,
+                    client,
+                    tracker,
+                    base_url=BASE,
+                    key=KEY,
+                    interval=0.05,
+                    batch_size=50,
+                    max_backoff=0.1,
+                )
+            )
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if store.count("sent") == 1:
+                    break
+            task.cancel()
+
+    asyncio.run(go())
+    assert calls["n"] >= 2, "the loop kept going after the first failure"
+    assert store.count("sent") == 1
+
+
+def test_a_refused_bill_can_be_sent_again_from_status():
+    store = MemoryBillStore()
+    store.add(BILL)
+    store.mark_rejected(BILL.ref, "menu was wrong")
+    with app_client(store) as c:
+        assert c.post("/status/rejected/ZZ-1/retry").status_code == 404
+        r = c.post(f"/status/rejected/{BILL.ref}/retry")
+        assert r.status_code == 200 and r.json()["sync_state"] == "waiting"
+        assert c.get("/status").json()["waiting_bills"] == 1
+
+
+def test_a_bill_with_a_till_id_railway_would_refuse_is_refused_here():
+    raw = dict(RAW[0], device="THIS-IS-FAR-TOO-LONG-FOR-RAILWAY")
+    with app_client() as c:
+        assert c.post("/orders", json=raw).status_code == 422
+
+
+def test_a_page_reaching_this_pc_under_another_name_is_turned_away():
+    # DNS rebinding: a call from this PC that names some other site.
+    config = Settings(_env_file=None, main_server_url="")
+    with TestClient(create_app(config, MemoryBillStore()), client=("127.0.0.1", 50000)) as c:
+        assert c.get("/status", headers={"host": "127.0.0.1:8765"}).status_code == 200
+        assert c.get("/status", headers={"host": "localhost:8765"}).status_code == 200
+        assert c.get("/status", headers={"host": "evil.example:8765"}).status_code == 403

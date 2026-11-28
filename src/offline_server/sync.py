@@ -175,6 +175,13 @@ async def sync_loop(
                 tracker.failures_in_a_row += 1
                 tracker.last_error = str(err)
                 log.warning("sync failed (%d in a row): %s", tracker.failures_in_a_row, err)
+            except Exception as err:
+                # Anything unexpected (a full disk, a stored bill that will not
+                # rebuild) is a failed round, not the end of sending: the loop
+                # stays alive, says so on /status, and tries again later.
+                tracker.failures_in_a_row += 1
+                tracker.last_error = f"unexpected error: {type(err).__name__}: {err}"
+                log.exception("sync round failed unexpectedly")
             else:
                 tracker.failures_in_a_row = 0
                 tracker.last_error = None

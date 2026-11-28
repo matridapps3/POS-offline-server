@@ -85,6 +85,9 @@ def secret_command(args: list[str]) -> int:
     if not value:
         print("Nothing entered, nothing stored.")
         return 1
+    if name == "lan_password" and not (value.isascii() and value.isprintable()):
+        print("Use plain keyboard letters, digits and symbols: tablets cannot send other characters.")
+        return 1
     if name == "offline_server_key" and len(value) < 24:
         print("Railway ignores keys shorter than 24 characters. Use the full value set on Railway.")
         return 1

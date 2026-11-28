@@ -127,10 +127,15 @@ async def catalog_loop(
                 tracker.last_error = str(err)
                 log.warning("catalogue not refreshed: %s", err)
             else:
-                now = datetime.now(UTC)
-                save(store, body, now)
-                tracker.last_success_at = now
-                tracker.last_error = None
+                try:
+                    now = datetime.now(UTC)
+                    save(store, body, now)
+                    tracker.last_success_at = now
+                    tracker.last_error = None
+                except Exception as err:
+                    # A failed save keeps the old copy and the loop alive.
+                    tracker.last_error = f"unexpected error: {type(err).__name__}: {err}"
+                    log.exception("catalogue could not be saved")
             await asyncio.sleep(interval)
         else:
             # Check back soon, so the first copy arrives right after going online.

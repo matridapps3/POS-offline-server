@@ -107,23 +107,42 @@ def test_oldest_waiting_is_the_earliest_unsent_bill(store):
     assert store.oldest_waiting() is None
 
 
-def test_cleanup_deletes_only_old_sent_bills_the_kitchen_finished(store):
+def test_cleanup_deletes_old_sent_bills_whatever_the_kitchen_did(store):
     from datetime import UTC, datetime, timedelta
 
-    sent_done, sent_cooking, waiting, rejected = BILLS[0].ref, BILLS[1].ref, BILLS[2].ref, BILLS[3].ref
+    sent_done, sent_untapped, waiting, rejected = BILLS[0].ref, BILLS[1].ref, BILLS[2].ref, BILLS[3].ref
     store.mark_sent(sent_done, order_id=1)
     store.set_kitchen_status(sent_done, "done")
-    store.mark_sent(sent_cooking, order_id=2)
+    # Sent, but nobody ever tapped it in the kitchen (no tablet that day).
+    store.mark_sent(sent_untapped, order_id=2)
     store.set_kitchen_status(waiting, "done")
     store.mark_rejected(rejected, "no")
-    store.set_kitchen_status(rejected, "done")
     # Nothing is old enough yet.
     assert store.purge_sent(datetime.now(UTC) - timedelta(days=1)) == 0
-    # From the future, only the sent and finished bill goes.
-    assert store.purge_sent(datetime.now(UTC) + timedelta(seconds=5)) == 1
-    assert store.get(sent_done) is None
-    for ref in (sent_cooking, waiting, rejected):
-        assert store.get(ref) is not None
+    # Later, both sent bills go, tapped or not.
+    assert store.purge_sent(datetime.now(UTC) + timedelta(seconds=5)) == 2
+    assert store.get(sent_done) is None and store.get(sent_untapped) is None
+    # Waiting and refused bills are never deleted.
+    assert store.get(waiting) is not None and store.get(rejected) is not None
+
+
+def test_the_kitchen_board_leaves_out_old_tickets_nobody_tapped(store):
+    from datetime import timedelta
+
+    cutoff = BILLS[2].placed_at
+    shown = [r.bill.ref for r in store.kitchen_open(since=cutoff)]
+    assert shown == [b.ref for b in BILLS if b.placed_at >= cutoff]
+    assert [r.bill.ref for r in store.kitchen_open(since=BILLS[-1].placed_at + timedelta(days=1))] == []
+
+
+def test_a_refused_bill_can_be_sent_again(store):
+    ref = BILLS[0].ref
+    assert store.requeue(ref) is False, "only a refused bill goes back in line"
+    store.mark_rejected(ref, "menu was wrong")
+    assert store.requeue(ref) is True
+    row = store.get(ref)
+    assert row.sync_state == "waiting" and row.reject_reason is None
+    assert ref in [b.ref for b in store.waiting(10)]
 
 
 def test_the_catalogue_copy_is_kept_as_sent_and_replaced_whole(store):

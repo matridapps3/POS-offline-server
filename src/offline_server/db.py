@@ -409,10 +409,11 @@ class SqliteBillStore:
             ).fetchall()
             return [_stored(self._db, o) for o in rows]
 
-    def kitchen_open(self) -> list[StoredBill]:
+    def kitchen_open(self, since: datetime | None = None) -> list[StoredBill]:
         with self._lock:
             rows = self._db.execute(
-                f"SELECT * FROM orders WHERE status <> 'closed' {OLDEST_FIRST}"
+                f"SELECT * FROM orders WHERE status <> 'closed' AND placed_at >= ? {OLDEST_FIRST}",
+                (_utc(since) if since else "",),
             ).fetchall()
             return [_stored(self._db, o) for o in rows]
 
@@ -441,9 +442,18 @@ class SqliteBillStore:
         with self._lock:
             # Lines and payments go with their order (ON DELETE CASCADE).
             return self._db.execute(
-                "DELETE FROM orders WHERE sync_state = 'sent' AND status = 'closed' AND synced_at < ?",
+                "DELETE FROM orders WHERE sync_state = 'sent' AND synced_at < ?",
                 (_utc(before),),
             ).rowcount
+
+    def requeue(self, ref: str) -> bool:
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE orders SET sync_state = 'waiting', reject_reason = NULL "
+                "WHERE offline_ref = ? AND sync_state = 'rejected'",
+                (ref,),
+            )
+            return cur.rowcount == 1
 
     def save_catalog(self, kind: str, body: dict, fetched_at: datetime) -> None:
         with self._lock:

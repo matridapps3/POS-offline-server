@@ -15,7 +15,8 @@ RAW = json.loads((Path(__file__).parent / "fixtures" / "pos_bills.json").read_te
 
 @pytest.fixture
 def client():
-    config = Settings(_env_file=None, main_server_url="")
+    # The fixture bills are days old; a wide window keeps them on the board here.
+    config = Settings(_env_file=None, main_server_url="", kitchen_window_hours=24 * 365)
     with TestClient(create_app(config, MemoryBillStore())) as c:
         for raw in RAW[:3]:
             assert c.post("/orders", json=raw).status_code == 201

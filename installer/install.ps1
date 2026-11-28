@@ -18,19 +18,35 @@ $task = "CTC Offline Server"
 
 Write-Host "Installing to $app"
 
-# Stop a running copy first, so its files can be replaced.
+if ((Resolve-Path $here).Path -eq $app) {
+  Write-Host "Run this from the new build folder, not from the installed copy."
+  exit 1
+}
+
+# Stop a running copy first, so its files can be replaced: the start-up task
+# first (or it would start it again), then the program itself.
+Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 Get-Process -Name "offline-server" -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 1
 
 New-Item -ItemType Directory -Force $app | Out-Null
-# The program files. The database (data\), the logs and .env are not in the
-# build, so an update never touches them.
+# Old program files go first, so nothing from the previous version is left
+# behind to be loaded by mistake. The database (data\), the logs and .env are
+# never part of the program files, so an update never touches them.
+Get-ChildItem $app -Exclude "data", "logs", ".env" -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
 Get-ChildItem $here -Exclude "data", "logs", ".env" | Copy-Item -Destination $app -Recurse -Force
 
 # ---- settings that are not secret
 $envFile = Join-Path $app ".env"
 if (-not (Test-Path $envFile)) {
-  $cors = Read-Host "The live POS address, e.g. https://pos.example.com (Enter to skip)"
+  $cors = ""
+  while (-not $cors) {
+    $cors = (Read-Host "The live POS address, e.g. https://pos.example.com").Trim().TrimEnd("/")
+    if (-not $cors) {
+      $skip = Read-Host "Without it the POS cannot reach this server. Leave it empty anyway? (y/n)"
+      if ($skip -match "^[yY]") { break }
+    }
+  }
   $lines = @(
     "MAIN_SERVER_URL=https://ctcserver.up.railway.app",
     "HOST=127.0.0.1",
@@ -45,9 +61,30 @@ if (-not (Test-Path $envFile)) {
 }
 
 # ---- secrets, in Windows Credential Manager
+function Set-Secret([string]$name) {
+  # Ask until it is stored or the person chooses to stop.
+  while ($true) {
+    & $tool secret set $name
+    if ($LASTEXITCODE -eq 0) { return $true }
+    $again = Read-Host "$name was not stored. Try again? (y/n)"
+    if ($again -notmatch "^[yY]") { return $false }
+  }
+}
+
 $status = & $tool secret status
-if ($status -match "db_key: not stored") {
+$dbFile = Join-Path $app "data\offline.db"
+if (($status -match "db_key: not stored") -and (Test-Path $dbFile)) {
+  # A database is already here but its key is not: making a new key would
+  # lock the bills in it away for good. The written-down key is needed.
+  Write-Host "A database already exists but its key is not stored on this PC."
+  Write-Host "Type in the database key that was written down at the first install (input is hidden)."
+  if (-not (Set-Secret "db_key")) {
+    Write-Host "Stopped. Without the old key the existing bills cannot be read."
+    exit 1
+  }
+} elseif ($status -match "db_key: not stored") {
   & $tool secret set db_key --generate
+  if ($LASTEXITCODE -ne 0) { Write-Host "The database key could not be made."; exit 1 }
   Write-Host ""
   Write-Host "IMPORTANT: write the database key down and keep it somewhere safe."
   Write-Host "Without it the saved bills can never be read. It is:"
@@ -59,15 +96,19 @@ if ($status -match "db_key: not stored") {
 }
 if ($status -match "offline_server_key: not stored") {
   Write-Host "Paste the OFFLINE_SERVER_KEY value set on Railway (input is hidden)."
-  & $tool secret set offline_server_key
+  if (-not (Set-Secret "offline_server_key")) {
+    Write-Host "Not stored: bills will be kept here but not sent until it is set with"
+    Write-Host "  offline-server-tool secret set offline_server_key"
+  }
 }
 if ($status -match "lan_password: not stored") {
   $answer = Read-Host "Will a kitchen tablet use this server over Wi-Fi? (y/n)"
   if ($answer -match "^[yY]") {
     Write-Host "Choose the kitchen password (input is hidden)."
-    & $tool secret set lan_password
-    # Let devices on the Wi-Fi reach it.
-    (Get-Content $envFile) -replace "^HOST=.*", "HOST=0.0.0.0" | Set-Content $envFile -Encoding utf8
+    if (Set-Secret "lan_password") {
+      # Let devices on the Wi-Fi reach it.
+      (Get-Content $envFile) -replace "^HOST=.*", "HOST=0.0.0.0" | Set-Content $envFile -Encoding utf8
+    }
     Write-Host "Windows may ask to allow offline-server through the firewall: allow it on Private networks only."
   }
 }

@@ -70,6 +70,10 @@ class Settings(BaseSettings):
     # Waiting and refused bills are never deleted.
     cleanup_after_days: float = Field(default=30, gt=0)
 
+    # The kitchen screen shows bills from this many hours back; older ones
+    # nobody tapped are taken as served.
+    kitchen_window_hours: float = Field(default=12, gt=0)
+
     # A bill still waiting this long while the internet is up counts as stuck
     # and is flagged on /status.
     stuck_after_minutes: float = Field(default=30, gt=0)

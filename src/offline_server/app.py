@@ -30,6 +30,10 @@ log = logging.getLogger("offline_server")
 # Calls from this PC itself are always let in. "testclient" is what FastAPI's
 # test client calls itself.
 LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
+# The names this PC may be called by in a call from this PC. A web page that
+# points its own domain at 127.0.0.1 (DNS rebinding) arrives from this PC but
+# under its own name, and is turned away.
+LOCAL_NAMES = {"127.0.0.1", "localhost", "[::1]", "testserver"}
 # The kitchen page itself holds no data, so a tablet can load it and then be
 # asked for the password; everything it fetches afterwards needs the password.
 OPEN_TO_LAN = {"/kitchen"}
@@ -128,7 +132,12 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
     @app.middleware("http")
     async def lan_guard(request: Request, call_next):
         host = request.client.host if request.client else ""
-        if host in LOOPBACK or request.method == "OPTIONS" or request.url.path in OPEN_TO_LAN:
+        if host in LOOPBACK:
+            name = (request.headers.get("host") or "").rsplit(":", 1)[0].lower()
+            if host != "testclient" and name not in LOCAL_NAMES:
+                return JSONResponse({"detail": "Use http://127.0.0.1 to reach this server"}, status_code=403)
+            return await call_next(request)
+        if request.method == "OPTIONS" or request.url.path in OPEN_TO_LAN:
             return await call_next(request)
         if not config.lan_password:
             return JSONResponse(

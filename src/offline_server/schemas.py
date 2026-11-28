@@ -80,7 +80,9 @@ class BillTotals(BaseModel):
 class OfflineBill(BaseModel):
     ref: Ref
     invoice_no: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
-    device: str | None = None
+    # The till's id. Railway takes 2 to 12 letters or digits for it; a longer
+    # one would be refused with the whole batch, holding up every other bill.
+    device: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9]{2,12}$")] | None = None
     placed_at: AwareDatetime
     pay_method: Literal["cash", "upi_counter"]
     customer_name: str | None = None

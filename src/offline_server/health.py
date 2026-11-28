@@ -62,7 +62,12 @@ async def check_once(client: httpx.AsyncClient, base_url: str, timeout: float) -
     """One look at Railway. True only for a 200 that says ok."""
     try:
         res = await client.get(f"{base_url}/healthz", timeout=timeout)
-        return res.status_code == 200 and res.json().get("ok") is True
+        if res.status_code != 200:
+            return False
+        body = res.json()
+        # A Wi-Fi login page or a proxy can answer 200 with something that is
+        # not the health JSON at all, even a bare list or string.
+        return isinstance(body, dict) and body.get("ok") is True
     except httpx.HTTPError, ValueError:
         # No network, a timeout, or an answer that is not the health JSON.
         return False
@@ -77,5 +82,10 @@ async def watch(
 ) -> None:
     """Check forever, until the server shuts down and cancels this."""
     while True:
-        monitor.record(await check_once(client, base_url, timeout))
+        try:
+            monitor.record(await check_once(client, base_url, timeout))
+        except Exception:
+            # Never let one odd moment stop the watcher for good: the mode
+            # would freeze and nothing would ever sync again.
+            log.exception("health check failed unexpectedly, will check again")
         await asyncio.sleep(interval)
