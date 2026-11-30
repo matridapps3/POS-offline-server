@@ -8,6 +8,7 @@ development and the tests exactly as they were.
 
     offline-server secret set db_key --generate   make and store a new key
     offline-server secret set offline_server_key  paste the value from Railway
+    ... secret set offline_server_key --stdin     read it from the input instead
     offline-server secret set lan_password        type the kitchen password
     offline-server secret show db_key             print it, to write down safely
     offline-server secret status                  which ones are stored
@@ -80,6 +81,10 @@ def secret_command(args: list[str]) -> int:
             print("If that is really wanted, add --replace.")
             return 1
         value = secrets.token_urlsafe(32)
+    elif "--stdin" in args:
+        # Handed over by the installer, which reads it hidden in PowerShell
+        # where pasting works (Python's hidden prompt cannot take a paste).
+        value = sys.stdin.readline().strip()
     else:
         value = getpass.getpass(f"{name}: ").strip()
     if not value:

@@ -2,20 +2,24 @@ import asyncio
 import contextlib
 import hmac
 import logging
+import re
 import sys
 from contextlib import asynccontextmanager
 
-import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .catalog import CatalogTracker, catalog_loop
 from .config import HOME, Settings, settings
 from .db import SqliteBillStore, open_db
 from .health import HealthMonitor, watch
 from .housekeeping import cleanup_loop
+from .hub.gateway import Gateway
+from .hub.mirror import MirrorTracker, mirror_loop
+from .hub.proxy import new_client
+from .hub.store import HubStore
 from .routes.catalog import router as catalog_router
 from .routes.kitchen import router as kitchen_router
 from .routes.kitchen_page import router as kitchen_page_router
@@ -40,7 +44,7 @@ OPEN_TO_LAN = {"/kitchen"}
 PASSWORD_HEADER = "x-offline-password"
 
 
-def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
+def create_app(config: Settings, store: BillStore | None = None, hub_store: HubStore | None = None) -> FastAPI:
     """Build the app. Tests call this with their own settings and store."""
 
     @asynccontextmanager
@@ -58,7 +62,18 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
             app.state.store = SqliteBillStore(conn)
             log.info("database opened at %s", config.db_file)
         tasks: list[asyncio.Task] = []
-        client = httpx.AsyncClient()
+        client = new_client()
+        # The cafe hub shares the bill store's database and lock.
+        if app.state.hub_store is None and hasattr(app.state.store, "conn"):
+            app.state.hub_store = HubStore(app.state.store.conn, app.state.store.lock)
+        if app.state.hub_store is not None:
+            app.state.gateway = Gateway(
+                store=app.state.hub_store,
+                monitor=app.state.monitor,
+                client=client,
+                base_url=config.main_server,
+                mirror=app.state.mirror,
+            )
         if config.main_server:
             tasks.append(
                 asyncio.create_task(
@@ -87,6 +102,20 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
                 )
             )
         tasks.append(asyncio.create_task(cleanup_loop(app.state.store, config.cleanup_after_days)))
+        if app.state.sync_enabled and app.state.hub_store is not None:
+            tasks.append(
+                asyncio.create_task(
+                    mirror_loop(
+                        app.state.monitor,
+                        app.state.hub_store,
+                        client,
+                        app.state.mirror,
+                        base_url=config.main_server,
+                        key=config.offline_server_key,
+                        interval=config.hub_refresh_seconds,
+                    )
+                )
+            )
         if app.state.sync_enabled:
             tasks.append(
                 asyncio.create_task(
@@ -118,6 +147,9 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
     # Tests hand in a MemoryBillStore; the real server opens the database in
     # lifespan above.
     app.state.store = store
+    app.state.hub_store = hub_store
+    app.state.gateway = None
+    app.state.mirror = MirrorTracker()
     app.state.sync = SyncTracker()
     app.state.catalog = CatalogTracker()
     app.state.config = config
@@ -137,7 +169,7 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
             if host != "testclient" and name not in LOCAL_NAMES:
                 return JSONResponse({"detail": "Use http://127.0.0.1 to reach this server"}, status_code=403)
             return await call_next(request)
-        if request.method == "OPTIONS" or request.url.path in OPEN_TO_LAN:
+        if request.method == "OPTIONS" or request.url.path in OPEN_TO_LAN or _pos_path(request.url.path):
             return await call_next(request)
         if not config.lan_password:
             return JSONResponse(
@@ -157,12 +189,61 @@ def create_app(config: Settings, store: BillStore | None = None) -> FastAPI:
         allow_private_network=True,
     )
 
+    # The cafe hub: every POS call (/api/...) and the POS pages themselves.
+    @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
+    async def hub_api(request: Request, rest: str):
+        gateway = request.app.state.gateway
+        if gateway is None:
+            return JSONResponse({"error": "The cafe hub is still starting. Try again in a moment."}, status_code=503)
+        return await gateway.handle(request)
+
+    pos_dir = config.pos_dir_path
+
+    @app.get("/", include_in_schema=False)
+    def pos_page():
+        page = pos_dir / "index.html" if pos_dir else None
+        if not page or not page.is_file():
+            return JSONResponse(
+                {"error": "The POS is not installed on this counter PC. Reinstall the offline server."},
+                status_code=404,
+            )
+        return FileResponse(page, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/{name}.{ext}", include_in_schema=False)
+    def pos_root_file(name: str, ext: str):
+        return _pos_file(pos_dir, f"{name}.{ext}")
+
+    @app.get("/assets/{rest:path}", include_in_schema=False)
+    def pos_asset(rest: str):
+        return _pos_file(pos_dir, f"assets/{rest}", cache=True)
+
     app.include_router(status_router)
     app.include_router(orders_router)
     app.include_router(kitchen_router)
     app.include_router(kitchen_page_router)
     app.include_router(catalog_router)
     return app
+
+
+# The POS screens and the files they load, open to every device on the cafe
+# Wi-Fi: the screens hold nothing until a staff member signs in, and every
+# /api call they make is checked against that sign-in.
+POS_ROOT_FILES = re.compile(r"^/(index\.html|sw\.js|manifest\.webmanifest|favicon\.(ico|svg|png)|[\w.-]+\.(png|svg|ico|webmanifest))$")
+
+
+def _pos_path(path: str) -> bool:
+    return path == "/" or path.startswith(("/assets/", "/api/")) or bool(POS_ROOT_FILES.match(path))
+
+
+def _pos_file(pos_dir, rel: str, cache: bool = False):
+    if not pos_dir:
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    target = (pos_dir / rel).resolve()
+    # Never a file outside the POS folder, whatever the path says.
+    if pos_dir.resolve() not in target.parents or not target.is_file():
+        return JSONResponse({"error": "Not found"}, status_code=404)
+    headers = {"Cache-Control": "public, max-age=31536000, immutable" if cache else "no-cache"}
+    return FileResponse(target, headers=headers)
 
 
 app = create_app(settings)

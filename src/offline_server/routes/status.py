@@ -23,6 +23,11 @@ def status(request: Request):
     monitor = request.app.state.monitor
     store = request.app.state.store
     sync = request.app.state.sync
+    hub = _hub(request)
+    report = stuck_report(store, monitor, request.app.state.config.stuck_after_minutes)
+    if hub and hub["needs_attention"]:
+        # An order the hub could not hand back needs a person, like a refused bill.
+        report["needs_attention"] = True
     return {
         "alive": True,
         # online / offline / unknown: what the watcher last decided about Railway.
@@ -38,7 +43,7 @@ def status(request: Request):
         "last_sync_at": sync.last_success_at,
         "last_sync_error": sync.last_error,
         # Bills waiting far too long while online, or refused by Railway.
-        **stuck_report(store, monitor, request.app.state.config.stuck_after_minutes),
+        **report,
         # The menu copy: when it last arrived, and why it did not if it failed.
         "catalog_fetched_at": request.app.state.catalog.last_success_at or _saved_catalog_time(store),
         "catalog_error": request.app.state.catalog.last_error,
@@ -46,6 +51,28 @@ def status(request: Request):
         # The POS compares this with its own, and warns if they differ.
         "bill_format": BILL_FORMAT,
         "schema_version": SCHEMA_VERSION,
+        "hub": hub,
+    }
+
+
+def _hub(request: Request) -> dict | None:
+    """The cafe hub: whether it is passing calls to live or serving the cafe
+    itself, how fresh its copy of live is, and orders still to go back."""
+    hub = request.app.state.hub_store
+    gateway = request.app.state.gateway
+    if hub is None:
+        return None
+    mirror = request.app.state.mirror
+    problems = hub.problem_orders()
+    return {
+        "serving_locally": gateway.serving_locally() if gateway else None,
+        "copy_fetched_at": hub.get_meta("state:fetched_at"),
+        "copy_error": mirror.last_refresh_error,
+        "waiting_orders": hub.count_orders("waiting"),
+        "push_error": mirror.last_push_error,
+        "last_push_at": mirror.last_push_at,
+        "problem_orders": problems,
+        "needs_attention": bool(problems),
     }
 
 

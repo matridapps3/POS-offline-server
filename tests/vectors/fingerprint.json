@@ -1,0 +1,57 @@
+[
+ {
+  "order": {
+   "status": "placed",
+   "payment_status": "unpaid",
+   "total_paise": 26145,
+   "amount_paid_paise": 0,
+   "table_id": null,
+   "lines": [
+    {
+     "id": 12,
+     "qty": 2,
+     "line_total_paise": 9800
+    },
+    {
+     "id": 3,
+     "qty": 1,
+     "line_total_paise": 13350
+    }
+   ]
+  },
+  "print": "a95f8fc9a692645f8d3bb759"
+ },
+ {
+  "order": {
+   "status": "ready",
+   "payment_status": "part_paid",
+   "total_paise": 10000,
+   "amount_paid_paise": 4000,
+   "table_id": 7,
+   "lines": []
+  },
+  "print": "6e979f81bbbd4cfa667782b5"
+ },
+ {
+  "order": {
+   "status": null,
+   "payment_status": null,
+   "total_paise": "500",
+   "amount_paid_paise": null,
+   "table_id": 0,
+   "lines": [
+    {
+     "id": 5,
+     "qty": 1,
+     "line_total_paise": 500
+    },
+    {
+     "id": 5,
+     "qty": 1,
+     "line_total_paise": 400
+    }
+   ]
+  },
+  "print": "a70443194c0aaab71c810cc3"
+ }
+]

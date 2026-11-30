@@ -275,7 +275,15 @@ def _v2(db: sqlcipher3.Connection) -> None:
     db.execute("DROP TABLE bills")
 
 
-MIGRATIONS = [_v1, _v2]
+def _v3(db: sqlcipher3.Connection) -> None:
+    """The cafe hub: staff sessions, the staff copy, the orders it works on
+    and its small named values (hub/store.py)."""
+    from .hub.store import SCHEMA_V3
+
+    _run_script(db, SCHEMA_V3)
+
+
+MIGRATIONS = [_v1, _v2, _v3]
 SCHEMA_VERSION = len(MIGRATIONS)
 
 
@@ -351,7 +359,11 @@ class SqliteBillStore:
         self._db = conn
         # One connection shared by FastAPI's threads and the sync loop, so
         # every read and write takes this lock, the same as the memory store.
+        # The hub's store (hub/store.py) shares the connection, so it takes
+        # this same lock.
         self._lock = threading.Lock()
+        self.conn = conn
+        self.lock = self._lock
 
     def add(self, bill: OfflineBill) -> bool:
         with self._lock:

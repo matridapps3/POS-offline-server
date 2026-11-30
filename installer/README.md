@@ -1,7 +1,17 @@
 # CTC offline server: setting up the counter PC
 
-The offline server keeps the counter billing and the kitchen working when the
-internet is down, and sends the outage bills to Railway by itself afterwards.
+The offline server is the cafe hub. Every POS screen in the cafe is opened
+from this PC (the "CTC POS" desktop shortcut, or `http://<this PC>:8765/` on a
+tablet). While the internet is up it passes every call to the live server, so
+nothing changes. When the internet drops, it runs the cafe itself: counter and
+table orders, the kitchen screen, kitchen steps, taking cash and UPI, split
+bills, settling tables, cancel, refund and removing items. When the internet
+comes back it hands every order it took or changed back to the live server by
+itself, then carries on passing calls through.
+
+What waits for the internet: app and Zomato or Swiggy orders, online payments
+and refunds of them, opening or closing the cash drawer, reports, and menu,
+staff or settings changes.
 
 ## Install
 
@@ -10,15 +20,36 @@ internet is down, and sends the outage bills to Railway by itself afterwards.
    `powershell -ExecutionPolicy Bypass -File install.ps1`
 3. It asks for:
    - the live POS address (so the POS website may talk to it),
-   - the OFFLINE_SERVER_KEY value from Railway (paste it; the input is hidden),
-   - whether a kitchen tablet will use it, and if so a kitchen password.
+   - the OFFLINE_SERVER_KEY value from Railway (paste it with Ctrl+V or a
+     right-click; the input is hidden),
+   - whether other devices (kitchen tablet, waiter phone) will use the POS
+     through this PC, and if so a password for the old kitchen page.
 4. It shows the database key once. **Write it down and keep it safe.** Without
    it the saved bills can never be read. To see it again later:
    `offline-server-tool secret show db_key`
 
 The server then runs now and every time this Windows user signs in.
 
-## In Chrome on the counter PC
+## Using it
+
+- On this PC, open the POS from the **CTC POS** shortcut on the desktop. Sign
+  in once; it stays signed in through an outage.
+- On a tablet or phone on the cafe Wi-Fi, open `http://<this PC's address>:8765/`.
+- When the internet drops, a red strip says "Internet down" and the badge says
+  "Counter PC". Carry on as normal. When it is back, the strip says "Catching
+  up" while the outage's orders go back, then goes away.
+- Someone who signs in during an outage is asked to sign in again once the
+  internet is back. Their orders are not affected.
+- Orders taken during an outage have numbers starting with H (H1, H2...) and
+  invoice numbers like CTC/26-27/HUB-00001, so they never clash with live's.
+- `http://127.0.0.1:8765/status` shows `hub.serving_locally`,
+  `hub.waiting_orders`, and any `hub.problem_orders` that need a person.
+
+Once this PC runs the hub, the owner can switch on **Pause app orders when the
+cafe is offline** (POS, Bill and GST settings), so the app stops taking orders
+the kitchen cannot see during an outage.
+
+## The website POS's own offline billing (older, still works)
 
 The first time the POS talks to the offline server, Chrome may ask to allow the
 site to reach devices on the local network. Choose **Allow**. Check it worked:

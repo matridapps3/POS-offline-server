@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from offline_server.app import create_app
 from offline_server.config import Settings
-from offline_server.db import SqliteBillStore, open_db
+from offline_server.db import SCHEMA_VERSION, SqliteBillStore, open_db
 from offline_server.schemas import OfflineBill
 
 RAW = json.loads((Path(__file__).parent / "fixtures" / "pos_bills.json").read_text())
@@ -178,7 +178,7 @@ def test_a_file_from_the_first_version_is_upgraded_with_every_bill_kept(tmp_path
     old.close()
 
     conn = open_db(path, "k")
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'bills'").fetchone() is None
     store = SqliteBillStore(conn)
     first = store.get(BILL.ref)

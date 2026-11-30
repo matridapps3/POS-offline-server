@@ -7,6 +7,7 @@
 # so the counter PC needs no Python:
 #   offline-server.exe       the server itself, no window, logs to logs\
 #   offline-server-tool.exe  the secret commands, in a console
+#   pos\                     the POS screens the hub serves to the cafe
 # Copy that whole folder to the counter PC and run install.ps1 from it.
 
 $ErrorActionPreference = "Stop"
@@ -47,4 +48,11 @@ foreach ($f in "install.ps1", "uninstall.ps1", "README.md") {
   Copy-Item (Join-Path $root "installer\$f") $dest
 }
 Copy-Item (Join-Path $root ".env.example") (Join-Path $dest ".env.example")
+
+# The POS the hub serves to the cafe's devices: the same screens as the POS
+# website, built to talk to the counter PC that served them (POS/.env.hub).
+$pos = Join-Path (Split-Path -Parent $root) "POS"
+npm --prefix $pos run build:hub
+if ($LASTEXITCODE -ne 0) { throw "Building the POS for the hub failed" }
+Copy-Item -Recurse (Join-Path $pos "dist-hub") (Join-Path $dest "pos")
 Write-Host "Built: $dest"

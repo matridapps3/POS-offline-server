@@ -82,6 +82,19 @@ class Settings(BaseSettings):
     # give this password. Empty means only this PC can use the server at all.
     lan_password: str = ""
 
+    # The cafe hub: how often its copy of live is refreshed while online, and
+    # where the POS screens it serves to the cafe's devices are kept.
+    hub_refresh_seconds: float = Field(default=8, gt=0)
+    pos_dir: str = "pos"
+
+    @property
+    def pos_dir_path(self) -> Path | None:
+        """pos_dir, with a relative path taken from the server's home folder."""
+        if not self.pos_dir:
+            return None
+        p = Path(self.pos_dir)
+        return p if p.is_absolute() else HOME / p
+
     @property
     def db_file(self) -> str:
         """db_path, with a relative path taken from the server's home folder."""

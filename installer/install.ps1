@@ -62,9 +62,16 @@ if (-not (Test-Path $envFile)) {
 
 # ---- secrets, in Windows Credential Manager
 function Set-Secret([string]$name) {
-  # Ask until it is stored or the person chooses to stop.
+  # Ask until it is stored or the person chooses to stop. Read hidden here in
+  # PowerShell, where Ctrl+V and right-click both paste, then handed to the
+  # tool; its own hidden prompt cannot take a paste.
   while ($true) {
-    & $tool secret set $name
+    $secure = Read-Host "$name (hidden, paste with Ctrl+V or right-click, then Enter)" -AsSecureString
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+    $plain | & $tool secret set $name --stdin
+    $plain = $null
     if ($LASTEXITCODE -eq 0) { return $true }
     $again = Read-Host "$name was not stored. Try again? (y/n)"
     if ($again -notmatch "^[yY]") { return $false }
@@ -102,9 +109,9 @@ if ($status -match "offline_server_key: not stored") {
   }
 }
 if ($status -match "lan_password: not stored") {
-  $answer = Read-Host "Will a kitchen tablet use this server over Wi-Fi? (y/n)"
+  $answer = Read-Host "Will other devices (kitchen tablet, waiter phone) use the POS through this PC over Wi-Fi? (y/n)"
   if ($answer -match "^[yY]") {
-    Write-Host "Choose the kitchen password (input is hidden)."
+    Write-Host "Choose the kitchen page password (input is hidden)."
     if (Set-Secret "lan_password") {
       # Let devices on the Wi-Fi reach it.
       (Get-Content $envFile) -replace "^HOST=.*", "HOST=0.0.0.0" | Set-Content $envFile -Encoding utf8
@@ -131,7 +138,16 @@ for ($i = 0; $i -lt 20; $i++) {
   } catch {}
 }
 if ($ok) {
+  # A desktop shortcut to the POS served by this PC: the one to use in the
+  # cafe, since it keeps working when the internet goes.
+  try {
+    $desktop = [Environment]::GetFolderPath("Desktop")
+    Set-Content -Path (Join-Path $desktop "CTC POS.url") -Encoding ascii -Value @("[InternetShortcut]", "URL=http://127.0.0.1:8765/")
+    Write-Host "Desktop shortcut made: CTC POS"
+  } catch { Write-Host "Could not make the desktop shortcut. The POS is at http://127.0.0.1:8765/" }
   Write-Host "The offline server is running: http://127.0.0.1:8765/status"
+  Write-Host "POS on this PC (works with or without internet): http://127.0.0.1:8765/"
+  Write-Host "POS on other devices on the Wi-Fi: http://<this PC's address>:8765/"
   Write-Host "Kitchen screen on the tablet: http://<this PC's address>:8765/kitchen"
 } else {
   Write-Host "The server did not answer. Look in $app\logs\offline-server.log"
