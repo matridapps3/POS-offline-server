@@ -20,8 +20,8 @@ staff or settings changes.
    `powershell -ExecutionPolicy Bypass -File install.ps1`
 3. It asks for:
    - the live POS address (so the POS website may talk to it),
-   - the OFFLINE_SERVER_KEY value from Railway (paste it with Ctrl+V or a
-     right-click; the input is hidden),
+   - the OFFLINE_SERVER_KEY value from Railway (paste it with a
+     right-click; Ctrl+V does not paste here; the input is hidden),
    - whether other devices (kitchen tablet, waiter phone) will use the POS
      through this PC, and if so a password for the old kitchen page.
 4. It shows the database key once. **Write it down and keep it safe.** Without

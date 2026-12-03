@@ -50,6 +50,10 @@ def _learn(store: HubStore, request: Request, path: str, status: int, data) -> N
     staff = data.get("staff")
     if path in ("/api/auth/login", "/api/auth/pin-login") and isinstance(staff, dict):
         if isinstance(data.get("token"), str):
+            # A PIN switch ends the sign-in it switched from, on live; the
+            # hub forgets that one too, so it cannot be used during an outage.
+            if path == "/api/auth/pin-login" and token and token != data["token"]:
+                store.forget_session(token)
             store.remember_session(data["token"], staff, "live")
         return
     if path == "/api/auth/me" and isinstance(staff, dict) and token:
@@ -89,6 +93,28 @@ class Gateway:
         moved = self.store.get_meta(f"moved:{m.group(1)}")
         return f"/api/orders/{moved}{m.group(2) or ''}" if moved else path
 
+    BODY_ID_PATHS = ("/api/orders/pay-split", "/api/orders/service-charge/remove")
+
+    def _live_body(self, path: str, body: bytes) -> bytes:
+        """The same for order ids in the body: a screen opened before the
+        handback can still send a hub id in order_ids."""
+        if path not in self.BODY_ID_PATHS or not body:
+            return body
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return body
+        ids = data.get("order_ids") if isinstance(data, dict) else None
+        if not isinstance(ids, list):
+            return body
+        mapped = []
+        changed = False
+        for i in ids:
+            moved = self.store.get_meta(f"moved:{i}") if isinstance(i, int) and i >= 900_000_000 else None
+            mapped.append(int(moved) if moved else i)
+            changed = changed or bool(moved)
+        return json.dumps({**data, "order_ids": mapped}).encode() if changed else body
+
     def serving_locally(self) -> bool:
         """True while the hub answers the cafe itself."""
         if not self.base_url:
@@ -112,7 +138,8 @@ class Gateway:
         body = await request.body()
         if not self.serving_locally():
             try:
-                res = await forward(request, self.client, self.base_url, body, path=self._live_path(path))
+                res = await forward(request, self.client, self.base_url, self._live_body(path, body),
+                                    path=self._live_path(path))
             except Unreachable as err:
                 # Two misses in a row and the watcher would say so anyway; this
                 # call is not left waiting for it.

@@ -108,8 +108,28 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        """cors_origins split into a clean list."""
-        return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        """cors_origins split into a clean list of origins. A browser sends only
+        scheme://host[:port], so anything after it (a path, a #screen pasted
+        from the address bar) is cut off rather than left to never match."""
+        out = []
+        for raw in self.cors_origins.split(","):
+            origin = origin_of(raw)
+            if origin and origin not in out:
+                out.append(origin)
+        return out
+
+
+def origin_of(value: str) -> str:
+    """https://pos.example.com/#orders -> https://pos.example.com"""
+    from urllib.parse import urlsplit
+
+    value = (value or "").strip()
+    if not value:
+        return ""
+    parts = urlsplit(value if "://" in value else f"https://{value}")
+    if not parts.scheme or not parts.netloc:
+        return ""
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
 
 
 settings = Settings()

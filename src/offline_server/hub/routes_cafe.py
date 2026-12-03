@@ -43,8 +43,8 @@ from .cafe import (
     utc,
 )
 from .engine import Context, Refused, need, route
-from .pricing import js_round, price_cart
-from .routes_auth import approver_for
+from .pricing import PricingError, js_round, price_cart
+from .routes_auth import approver_for, owner_approval
 from .store import now_iso
 
 NEEDS_INTERNET = "This needs the internet. It works again as soon as the connection is back."
@@ -208,7 +208,17 @@ def _manual_line(ctx: Context, copy: Copy, cart: dict, manual: dict, *, over_lim
         raise Refused(400, "Invalid order")
     if not 2 <= len(reason) <= 120:
         raise Refused(400, "Invalid order")
-    subtotal = price_cart(copy.menu, cart, {})["subtotal_paise"]
+    try:
+        subtotal = price_cart(copy.menu, cart, {})["subtotal_paise"]
+    except PricingError as err:
+        raise Refused(
+            409,
+            str(err),
+            unavailable=err.unavailable,
+            unknown=err.unknown,
+            unavailable_variants=err.unavailable_variants,
+            unavailable_combos=err.unavailable_combos,
+        ) from err
     amount = js_round(subtotal * float(value) / 100) if kind == "percent" else js_round(float(value))
     pct = 100.0 if over_limit else copy.max_discount_pct()
     ceiling = math.floor(subtotal * pct / 100)
@@ -227,13 +237,7 @@ def _manual_line(ctx: Context, copy: Copy, cart: dict, manual: dict, *, over_lim
 
 def _owner_approval(ctx: Context, pin) -> dict | None:
     """ownerApproval: the owner signed in, or the owner's PIN."""
-    staff = ctx.staff
-    if staff and staff.get("role") == "owner":
-        return {"id": staff["id"], "name": staff.get("name"), "role": "owner"}
-    if not str(pin or "").strip():
-        return None
-    approver = approver_for(ctx, pin)
-    return approver if approver.get("role") == "owner" else None
+    return owner_approval(ctx, pin)
 
 
 # ------------------------------------------------------------------ orders
@@ -336,7 +340,7 @@ def place(ctx: Context):
 
     store = ctx.store
     order_id = next_id(store, "order")
-    seq = store.next_counter("ref")
+    seq = store.next_ref_seq()
     day = ist_day_key(now)
     at = utc(now)
     rate, inclusive = copy.gst()
@@ -613,6 +617,29 @@ def served_by(ctx: Context):
 # ------------------------------------------------------------------ payments
 
 
+def _finish_if_stations_done(order: dict) -> None:
+    """finishIfStationsDone (orders.js): every station still needed is ready."""
+    if order.get("status") not in ("placed", "accepted", "preparing"):
+        return
+    ready = set(order.get("ready_stations") or [])
+    if not ready or not order.get("lines"):
+        return
+    needed, _ = stations_needed(order)
+    if not all(st in ready for st in needed):
+        return
+    for step in ("accepted", "preparing", "ready"):
+        if TRANSITIONS.get(order["status"]) and step in TRANSITIONS[order["status"]]:
+            _move(order, step)
+
+
+def _ensure_invoice(ctx: Context, order: dict) -> None:
+    """An order paid at the hub with no invoice number gets the hub's next one."""
+    if order.get("invoice_no") or paid_so_far(order) <= 0:
+        return
+    order["invoice_no"] = next_invoice(Copy(ctx.store), ctx.store, datetime.now(UTC))
+    order["invoice_fy"] = order["invoice_no"].split("/")[1]
+
+
 def _take(order: dict, staff: dict, method: str, amount: int | None, reference=None) -> int:
     """recordPayment (orders.js:1285-1352) on the hub's copy. Answers the amount."""
     if order.get("payment_status") == "refunded":
@@ -652,6 +679,7 @@ def pay(ctx: Context):
         raise Refused(503, NEEDS_INTERNET)
     order = touch(load(ctx.store, ctx.params["id"]))
     _take(order, staff, method, amount, ctx.body.get("reference"))
+    _ensure_invoice(ctx, order)
     return 200, {"order": save(ctx.store, order)}
 
 
@@ -671,6 +699,7 @@ def pay_split(ctx: Context):
         )
     ):
         raise Refused(400, "Invalid split payment")
+    ids = list(dict.fromkeys(int(i) for i in ids))
     orders = [touch(load(ctx.store, i, missing_status=404)) for i in ids]
     for o in orders:
         if o.get("status") == "cancelled":
@@ -698,6 +727,8 @@ def pay_split(ctx: Context):
             _take(o, staff, p["method"], chunk, p.get("reference"))
             taken.append({"order_id": o["id"], "method": p["method"], "amount_paise": chunk})
             left -= chunk
+    for o in orders:
+        _ensure_invoice(ctx, o)
     saved = [save(ctx.store, o) for o in orders]
     return 200, {"orders": saved, "paid_paise": paying, "due_paise": sum(o["amount_due_paise"] for o in saved),
                  "taken": taken}
@@ -785,12 +816,15 @@ def _removal_plan(order: dict, items) -> dict:
     if order.get("status") == "pending_payment":
         raise Refused(409, "This order has not been paid for. Cancel it instead.")
     lines = {line["id"]: line for line in order.get("lines") or []}
-    removed = []
-    removed_paise = 0
+    wanted: dict[int, int] = {}
     for it in items:
         lid, qty = as_int((it or {}).get("line_id")), as_int((it or {}).get("qty"))
         if lid is None or qty is None or not 1 <= qty <= 999:
             raise Refused(400, "Pick the items to take off")
+        wanted[lid] = wanted.get(lid, 0) + qty
+    removed = []
+    removed_paise = 0
+    for lid, qty in wanted.items():
         line = lines.get(lid)
         if not line:
             raise Refused(409, "That item is not on this order")
@@ -929,6 +963,7 @@ def remove_items(ctx: Context):
     log(order, staff, "order.remove_items",
         f"Took {', '.join(f'{r['qty']} x {r['name']}' for r in plan['removed'])} off order {order.get('code')}: {reason}",
         amount=sum(r["amount_paise"] for r in plan["removed"]), approved_by=approved.get("id"))
+    _finish_if_stations_done(order)
     return 200, {"order": save(ctx.store, order), "preview": _screen(plan), "removed_lines": removed_lines,
                  "approved_by": approved, "razorpay_refunds": []}
 

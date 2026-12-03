@@ -95,12 +95,57 @@ def rupees(paise: int) -> str:
 # ------------------------------------------------------------------ the copy
 
 
+def scheduled_menu(menu: dict, schedule, now: datetime | None = None) -> dict:
+    """The menu copy as it stands now: if a time window has opened or closed
+    since the copy was taken (breakfast ending during an outage), what is on
+    is taken from live's own schedule of those changes (hubState,
+    menu_schedule). Without a schedule, or before its first change, the copy
+    is used as it is."""
+    if not menu or not isinstance(schedule, list) or not schedule:
+        return menu
+    now = now or datetime.now(UTC)
+    current = None
+    for entry in schedule:
+        try:
+            at = datetime.fromisoformat(str(entry.get("at")).replace("Z", "+00:00"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if at <= now:
+            current = entry
+    if current is None:
+        return menu
+    items_on = {int(i) for i in current.get("items") or []}
+    variants_on = {int(i) for i in current.get("variants") or []}
+    combos_on = {int(i) for i in current.get("combos") or []}
+    out = dict(menu)
+    out["variants"] = {
+        k: {**v, "available": int(v.get("id", k)) in variants_on} for k, v in (menu.get("variants") or {}).items()
+    }
+    out["items"] = [
+        {
+            **item,
+            "available": int(item.get("id")) in items_on,
+            "variants": [{**v, "available": int(v.get("id")) in variants_on} for v in item.get("variants") or []],
+        }
+        for item in menu.get("items") or []
+    ]
+    combos = {}
+    for k, c in (menu.get("combos") or {}).items():
+        groups = [
+            {**g, "options": [{**o, "available": int(o.get("variant_id") or 0) in variants_on} for o in g.get("options") or []]}
+            for g in c.get("groups") or []
+        ]
+        combos[k] = {**c, "groups": groups, "available": int(c.get("id", k)) in combos_on}
+    out["combos"] = combos
+    return out
+
+
 class Copy:
     """The hub's copy of live, read once per call."""
 
     def __init__(self, store: HubStore) -> None:
         self.store = store
-        self.menu: dict = store.get_meta("state:menu") or {}
+        self.menu: dict = scheduled_menu(store.get_meta("state:menu") or {}, store.get_meta("state:menu_schedule"))
         self.kitchen: dict = store.get_meta("state:kitchen") or {"variants": {}, "combos": {}}
         self.tables: list = store.get_meta("state:tables") or []
         self.pricing: dict = store.get_meta("state:pricing") or {}
@@ -286,8 +331,14 @@ def next_invoice(copy: Copy, store: HubStore, now: datetime) -> str:
 
 
 def next_code(store: HubStore, day: str) -> str:
-    """H1, H2, ... each day: never one of live's plain numbers."""
-    return f"H{store.next_counter(f'code:{day}')}"
+    """H1, H2, ... each day: never one of live's plain numbers, and never below
+    the highest H code live already holds today (a hub reinstalled mid-day)."""
+    key = f"code:{day}"
+    known = store.get_meta("state:hub_code_last") or {}
+    floor = int(known.get("seq") or 0) if known.get("day_key") == day else 0
+    if (store.get_meta(key) or 0) < floor:
+        store.set_meta(key, floor)
+    return f"H{store.next_counter(key)}"
 
 
 def paid_so_far(order: dict) -> int:
@@ -397,14 +448,26 @@ def by_placed(orders: list[dict]) -> list[dict]:
 
 
 def amount_paid_by_method(order: dict) -> dict[str, int]:
-    """Money on the order by method. Live's own breakdown is not in the copy,
-    so what live recorded is put under the order's payment method."""
+    """Money on the order by method. What live took is split the way live
+    recorded it (hub_paid_by_method, sent with the copy), so a wallet or online
+    part is never refunded as cash; anything that split does not cover is put
+    under the order's payment method, as before."""
     out: dict[str, int] = {}
     base = order.get("hub_base_paid")
     base = int(order.get("amount_paid_paise") or 0) if base is None and not order.get("hub_payments") else int(base or 0)
     if base:
-        method = order.get("payment_method") or "cash"
-        out[method] = out.get(method, 0) + base
+        split = order.get("hub_paid_by_method")
+        covered = 0
+        if isinstance(split, dict):
+            for method, paise in split.items():
+                paise = int(paise or 0)
+                if paise:
+                    out[method] = out.get(method, 0) + paise
+                    covered += paise
+        rest = base - covered
+        if rest:
+            method = order.get("payment_method") or "cash"
+            out[method] = out.get(method, 0) + rest
     for p in order.get("hub_payments") or []:
         out[p["method"]] = out.get(p["method"], 0) + int(p["amount_paise"])
     return {m: v for m, v in out.items() if v != 0}

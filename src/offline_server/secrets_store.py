@@ -96,6 +96,13 @@ def secret_command(args: list[str]) -> int:
     if name == "offline_server_key" and len(value) < 24:
         print("Railway ignores keys shorter than 24 characters. Use the full value set on Railway.")
         return 1
+    if name == "db_key" and not value.isprintable():
+        # A stray control character (Ctrl+V in a hidden prompt types one).
+        print("That key has a character that cannot be typed. Paste it with a right-click instead.")
+        return 1
+    if name == "db_key" and not _opens_existing_db(value):
+        print("That key does not open the database already on this PC. Check it against the one written down.")
+        return 1
     set_secret(name, value)
     print(f"{name} stored in Windows Credential Manager.")
     if name == "db_key":
@@ -106,3 +113,19 @@ def secret_command(args: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(secret_command(sys.argv[1:]))
+
+
+def _opens_existing_db(key: str) -> bool:
+    """True when there is no database yet, or the key opens the one there is."""
+    from pathlib import Path
+
+    from .config import settings
+    from .db import open_db
+
+    if not Path(settings.db_file).exists():
+        return True
+    try:
+        open_db(settings.db_file, key).close()
+        return True
+    except Exception:
+        return False

@@ -45,6 +45,27 @@ def _clear(key: str) -> None:
     _strikes.pop(key, None)
 
 
+# Password sign-ins: at most 10 wrong tries in 15 minutes per username, the
+# limit live keeps, so nobody on the cafe Wi-Fi can keep guessing a password
+# while the internet is down.
+LOGIN_WINDOW = 15 * 60
+LOGIN_MAX_WRONG = 10
+_login_fails: dict[str, list[float]] = {}
+
+
+def _assert_login_allowed(key: str) -> None:
+    now = time.time()
+    fails = [t for t in _login_fails.get(key, []) if now - t < LOGIN_WINDOW]
+    _login_fails[key] = fails
+    if len(fails) >= LOGIN_MAX_WRONG:
+        mins = max(1, -(-int(LOGIN_WINDOW - (now - fails[0])) // 60))
+        raise Refused(429, f"Too many wrong passwords. Try again in {mins} minute{'' if mins == 1 else 's'}.")
+
+
+def _note_login_fail(key: str) -> None:
+    _login_fails.setdefault(key, []).append(time.time())
+
+
 def public_staff(row: dict) -> dict:
     return {
         "id": row["id"],
@@ -84,17 +105,55 @@ def approver_for(ctx: Context, pin) -> dict:
     return {"id": manager["id"], "name": manager["name"], "role": manager["role"]}
 
 
+def owner_approval(ctx: Context, pin) -> dict | None:
+    """ownerApproval (lib/approval.js): the owner signed in, or the owner's PIN
+    typed by whoever is signed in, a manager included. A manager's own PIN is
+    not enough (None); a PIN that is no approver's counts as a wrong try."""
+    staff = ctx.staff
+    if staff and staff.get("role") == "owner":
+        return {"id": staff["id"], "name": staff.get("name"), "role": "owner"}
+    typed = str(pin or "").strip()
+    if not typed:
+        return None
+    if not staff or not staff.get("id"):
+        raise Refused(401, "Login required")
+    key = f"staff:{staff['id']}"
+    _assert_not_locked(key)
+    matches = []
+    if typed.isdigit() and 4 <= len(typed) <= 6:
+        matches = [
+            s for s in ctx.store.all_staff()
+            if s["active"] and s.get("pin_hash") and s["role"] in APPROVER_ROLES and verify_password(typed, s["pin_hash"])
+        ]
+    owner = next((s for s in matches if s["role"] == "owner"), None)
+    if owner:
+        _clear(key)
+        return {"id": owner["id"], "name": owner["name"], "role": "owner"}
+    if any(s["role"] == "manager" for s in matches):
+        return None
+    _note_wrong(key)
+    raise Refused(403, "That PIN is not a manager")
+
+
 @route("POST", "/api/auth/login")
 def login(ctx: Context):
     username = str(ctx.body.get("username") or "").strip()
     password = ctx.body.get("password")
     if not username or not isinstance(password, str) or not password:
         raise Refused(400, "Username and password required")
+    key = f"login:{username.lower()}"
+    _assert_login_allowed(key)
     row = ctx.store.staff_by_username(username)
     if not row or not verify_password(password, row.get("password_hash")):
+        _note_login_fail(key)
         raise Refused(401, "Wrong username or password")
     if row["role"] == "waiter":
         raise Refused(403, "Waiters do not sign in. They are picked when an order is served.")
+    if row["role"] == "rider":
+        # Riders work from the rider app, against live; nothing at the
+        # counter PC is theirs to do (live's riderFence).
+        raise Refused(403, "Riders sign in on the rider app, which needs the internet.")
+    _login_fails.pop(key, None)
     token = new_token()
     ctx.store.remember_session(token, session_staff(row), "hub")
     out = {"staff": public_staff(row)}

@@ -68,6 +68,8 @@ def _hub(request: Request) -> dict | None:
         "serving_locally": gateway.serving_locally() if gateway else None,
         "copy_fetched_at": hub.get_meta("state:fetched_at"),
         "copy_error": mirror.last_refresh_error,
+        # Seconds this PC's clock is ahead of live's (negative: behind).
+        "clock_skew_seconds": hub.get_meta("state:clock_skew"),
         "waiting_orders": hub.count_orders("waiting"),
         "push_error": mirror.last_push_error,
         "last_push_at": mirror.last_push_at,
@@ -102,3 +104,46 @@ def rejected(request: Request):
         }
         for row in request.app.state.store.rejected()
     ]
+
+
+# ------------------------------------------------------------------ stuck orders
+#
+# An order from an outage that live refused, or that clashed with a change
+# made on live meanwhile, waits here for a person. These are the two ways out,
+# for the owner or a manager signed in on a till.
+
+
+def _manager(request: Request) -> dict:
+    hub = getattr(request.app.state, "hub_store", None)
+    if hub is None:
+        raise HTTPException(status_code=503, detail="The cafe hub is still starting")
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else None
+    staff = hub.session(token)
+    if not staff or staff.get("role") not in ("owner", "manager"):
+        raise HTTPException(status_code=403, detail="Only the owner or a manager can do that")
+    return staff
+
+
+@router.post("/status/orders/{order_id}/retry")
+def retry_order(order_id: int, request: Request):
+    """Send it to live again, once whatever stopped it is put right."""
+    _manager(request)
+    if not request.app.state.hub_store.retry_order(order_id):
+        raise HTTPException(status_code=404, detail="That order is not waiting for a decision")
+    return {"id": order_id, "sync_state": "waiting"}
+
+
+@router.post("/status/orders/{order_id}/use-live")
+def use_live(order_id: int, request: Request):
+    """Keep live's version of an order that clashed: the counter PC's change
+    to it is dropped and live's copy comes back with the next refresh. Only for
+    orders that also exist on live; one made at the counter PC during the
+    outage can only be sent again."""
+    _manager(request)
+    if not request.app.state.hub_store.discard_order(order_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Only an order that is also on live can be put back to live's version. Send this one again instead.",
+        )
+    return {"id": order_id, "discarded": True}

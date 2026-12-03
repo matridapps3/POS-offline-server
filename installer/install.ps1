@@ -42,6 +42,21 @@ if (-not (Test-Path $envFile)) {
   $cors = ""
   while (-not $cors) {
     $cors = (Read-Host "The live POS address, e.g. https://pos.example.com").Trim().TrimEnd("/")
+    if ($cors) {
+      # Only the site part counts (https://name.example.com). A path or a
+      # #screen copied from the address bar would stop the POS reaching this PC.
+      $text = $cors
+      if ($text -notmatch "^[a-zA-Z][a-zA-Z0-9+.-]*://") { $text = "https://$text" }
+      $uri = $null
+      if ([Uri]::TryCreate($text, [UriKind]::Absolute, [ref]$uri) -and $uri.Host) {
+        $cors = $uri.GetLeftPart([UriPartial]::Authority).ToLower()
+        Write-Host "Using $cors"
+      } else {
+        Write-Host "That is not a web address. Type it like https://pos.example.com"
+        $cors = ""
+        continue
+      }
+    }
     if (-not $cors) {
       $skip = Read-Host "Without it the POS cannot reach this server. Leave it empty anyway? (y/n)"
       if ($skip -match "^[yY]") { break }
@@ -63,10 +78,12 @@ if (-not (Test-Path $envFile)) {
 # ---- secrets, in Windows Credential Manager
 function Set-Secret([string]$name) {
   # Ask until it is stored or the person chooses to stop. Read hidden here in
-  # PowerShell, where Ctrl+V and right-click both paste, then handed to the
-  # tool; its own hidden prompt cannot take a paste.
+  # PowerShell, then handed to the tool; its own hidden prompt cannot take a
+  # paste. In this window Ctrl+V types one stray character into a hidden
+  # prompt instead of pasting: right-click is what pastes. Each character
+  # shows as one *, so a pasted key shows as a long row of them.
   while ($true) {
-    $secure = Read-Host "$name (hidden, paste with Ctrl+V or right-click, then Enter)" -AsSecureString
+    $secure = Read-Host "$name (hidden: RIGHT-CLICK once to paste, you should see a long row of *, then Enter)" -AsSecureString
     $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
     try { $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
@@ -123,8 +140,16 @@ if ($status -match "lan_password: not stored") {
 # ---- start with Windows, for this user
 $action = New-ScheduledTaskAction -Execute $server -WorkingDirectory $app
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+# Asked again every five minutes while this user is signed in. A server
+# already running is left alone (IgnoreNew); one that crashed or was closed
+# is started again within five minutes instead of staying down until the
+# next sign-in.
+$watch = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+  -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
+$trigger = @($trigger, $watch)
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+  -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) `
+  -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $task
 

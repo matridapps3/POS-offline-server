@@ -169,7 +169,17 @@ def create_app(config: Settings, store: BillStore | None = None, hub_store: HubS
             if host != "testclient" and name not in LOCAL_NAMES:
                 return JSONResponse({"detail": "Use http://127.0.0.1 to reach this server"}, status_code=403)
             return await call_next(request)
-        if request.method == "OPTIONS" or request.url.path in OPEN_TO_LAN or _pos_path(request.url.path):
+        # GET /status: what every till and the kitchen poll to show the strip
+        # and the badge (counts only, nothing personal). /status/orders/...:
+        # the owner's buttons for a stuck order, checked against a manager's
+        # sign-in like every /api call.
+        if (
+            request.method == "OPTIONS"
+            or request.url.path in OPEN_TO_LAN
+            or _pos_path(request.url.path)
+            or (request.method == "GET" and request.url.path == "/status")
+            or request.url.path.startswith("/status/orders/")
+        ):
             return await call_next(request)
         if not config.lan_password:
             return JSONResponse(
@@ -249,6 +259,26 @@ def _pos_file(pos_dir, rel: str, cache: bool = False):
 app = create_app(settings)
 
 
+
+class _QuietPolls(logging.Filter):
+    """Drops access-log lines for routine successful polls."""
+
+    POLLS = ("/status", "/api/orders/active", "/api/orders/today", "/api/orders/awaiting-payment",
+             "/api/tables", "/api/settings/pos", "/api/menu", "/api/printers/status", "/api/games/requests",
+             "/api/inventory/low-stock", "/api/orders/recent-done", "/kitchen/orders")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args if isinstance(record.args, tuple) else ()
+        if len(args) >= 5:
+            path, status = str(args[2]).split("?", 1)[0], args[4]
+            try:
+                ok = int(status) < 400
+            except (TypeError, ValueError):
+                ok = False
+            if ok and path in self.POLLS:
+                return False
+        return True
+
 def startServer():
     """What the offline-server command runs: the counter PC's way to start.
 
@@ -276,6 +306,10 @@ def startServer():
     # httpx logs every request, which is one line per health check every few
     # seconds; only its problems are worth keeping. Switches log on their own.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # Every till and the kitchen ask for /status and the order lists every few
+    # seconds; a line for each filled the weekly log with nothing. Only
+    # answers that went wrong (4xx, 5xx) are kept for those.
+    logging.getLogger("uvicorn.access").addFilter(_QuietPolls())
     if settings.main_server and not settings.offline_server_key:
         logging.getLogger("offline_server").warning(
             "OFFLINE_SERVER_KEY is not set: bills will be kept here but never sent to Railway"
