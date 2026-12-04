@@ -37,6 +37,7 @@ from .cafe import (
     rupees,
     save,
     stations_needed,
+    stock_short,
     sync_payment,
     tax_for,
     touch,
@@ -298,6 +299,10 @@ def place(ctx: Context):
 
     lines = _check_lines(ctx.body.get("lines"))
     cart = {"lines": lines}
+    # Counted items stop at their count, as on live (takeStock).
+    short = stock_short(ctx.store, copy.menu, lines)
+    if short:
+        raise Refused(409, f"Not enough stock: {', '.join(short)}")
     b = ctx.body
     table = None
     if b.get("table_number") is not None:

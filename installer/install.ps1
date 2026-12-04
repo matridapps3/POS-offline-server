@@ -174,6 +174,7 @@ if ($ok) {
   Write-Host "POS on this PC (works with or without internet): http://127.0.0.1:8765/"
   Write-Host "POS on other devices on the Wi-Fi: http://<this PC's address>:8765/"
   Write-Host "Kitchen screen on the tablet: http://<this PC's address>:8765/kitchen (sign in with the kitchen login)"
+  Write-Host "On the cafe's counter PC, set Windows to sign in by itself so this starts after a restart (README: Keep it running)."
 } else {
   Write-Host "The server did not answer. Look in $app\logs\offline-server.log"
   exit 1

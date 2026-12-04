@@ -437,6 +437,15 @@ class HubStore:
                     (json.dumps(order), order.get("day_key"), now_iso(), oid),
                 )
 
+    def unsent_bodies(self) -> list[dict]:
+        """Every order with a hub change live has not taken yet (waiting, or
+        set aside for a person), for counting what the hub sold meanwhile."""
+        with self._lock:
+            return [
+                json.loads(r["body"])
+                for r in self._db.execute("SELECT body FROM hub_orders WHERE dirty = 1").fetchall()
+            ]
+
     def waiting_orders(self, limit: int) -> list[dict]:
         with self._lock:
             return [

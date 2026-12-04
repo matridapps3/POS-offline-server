@@ -13,6 +13,7 @@ did to them, which live reads back when the order is handed over:
   hub_cancelled_from  the status an order was cancelled from
 """
 
+import logging
 import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -140,12 +141,149 @@ def scheduled_menu(menu: dict, schedule, now: datetime | None = None) -> dict:
     return out
 
 
+# ------------------------------------------------------------------ stock
+#
+# Live counts some items (items.stock_qty) and refuses an order once one runs
+# short (orders.js, takeStock). The copy carries those counts (hubState,
+# stock); during an outage the hub takes off what it has sold and not yet
+# handed back, so it stops at the count too instead of overselling. Anything
+# unexpected here lets the order through: billing must never stop over this.
+
+stock_log = logging.getLogger("offline_server")
+
+
+def _fold_items(menu: dict, combo_items: dict, counted: dict[int, int], lines) -> dict[int, int]:
+    """itemDemand (orders.js): lines folded into how many of each counted item they use."""
+    need: dict[int, int] = {}
+
+    def add(item_id, qty) -> None:
+        item_id = int(item_id or 0)
+        if item_id in counted and qty > 0:
+            need[item_id] = need.get(item_id, 0) + int(qty)
+
+    def item_of(variant_id):
+        v = _snap_get(menu.get("variants"), variant_id)
+        return v.get("item_id") if isinstance(v, dict) else None
+
+    for line in lines or []:
+        qty = int(line.get("qty") or 0)
+        if line.get("variant_id") is not None:
+            add(item_of(line["variant_id"]), qty)
+        elif line.get("combo_id") is not None:
+            for item_id, each in _snap_get(combo_items, line["combo_id"]) or []:
+                add(item_id, int(each or 1) * qty)
+            choices = line.get("choices")
+            if isinstance(choices, list):
+                picked = [(c.get("variant_id"), int(c.get("qty") or 1)) for c in choices if isinstance(c, dict)]
+            else:
+                picked = [(p.get("variant_id"), int(p.get("each") or 1))
+                          for p in line.get("parts") or [] if isinstance(p, dict) and p.get("chosen")]
+            for variant_id, each in picked:
+                if variant_id is not None:
+                    add(item_of(variant_id), each * qty)
+    return need
+
+
+def _snap_get(mapping, key):
+    if not isinstance(mapping, dict) or key is None:
+        return None
+    return mapping.get(key) if key in mapping else mapping.get(str(key))
+
+
+def stock_left(store: HubStore, menu: dict) -> dict[int, int] | None:
+    """How many of each counted item are left at the hub: live's count less
+    what the hub sold and has not handed back yet. None when nothing is counted."""
+    try:
+        stock = store.get_meta("state:stock")
+        if not isinstance(stock, dict) or not isinstance(stock.get("counted"), dict) or not stock["counted"]:
+            return None
+        counted = {int(k): int(v or 0) for k, v in stock["counted"].items()}
+        combo_items = stock.get("combo_items") if isinstance(stock.get("combo_items"), dict) else {}
+        used: dict[int, int] = {}
+        for body in store.unsent_bodies():
+            if body.get("status") == "cancelled":
+                continue
+            new_lines = [line for line in body.get("lines") or [] if line.get("hub_new")]
+            for item_id, n in _fold_items(menu, combo_items, counted, new_lines).items():
+                used[item_id] = used.get(item_id, 0) + n
+        return {item_id: n - used.get(item_id, 0) for item_id, n in counted.items()}
+    except Exception:
+        stock_log.exception("could not work out the stock left; not limiting sales by it")
+        return None
+
+
+def stock_short(store: HubStore, menu: dict, lines) -> list[str]:
+    """What an order would take beyond the stock left, worded like live's
+    takeStock: "Brownie (only 2 left)" or "Brownie (sold out)". Empty when it fits."""
+    try:
+        left = stock_left(store, menu)
+        if not left:
+            return []
+        stock = store.get_meta("state:stock") or {}
+        combo_items = stock.get("combo_items") if isinstance(stock.get("combo_items"), dict) else {}
+        want = _fold_items(menu, combo_items, {k: 0 for k in left}, lines)
+        names = {int(i.get("id") or 0): i.get("name") for i in menu.get("items") or [] if isinstance(i, dict)}
+        short = []
+        for item_id, n in want.items():
+            have = left.get(item_id, 0)
+            if n > have:
+                name = names.get(item_id) or f"Item {item_id}"
+                short.append(f"{name} (only {have} left)" if have > 0 else f"{name} (sold out)")
+        return short
+    except Exception:
+        stock_log.exception("could not check the stock for an order; letting it through")
+        return []
+
+
+def stock_menu(menu: dict, left: dict[int, int] | None, combo_items: dict | None) -> dict:
+    """The menu with a counted item that has run out at the hub shown as sold
+    out, the way live shows one at zero (menu.js). Unchanged when nothing is counted."""
+    if not menu or not left:
+        return menu
+    try:
+        gone = {item_id for item_id, n in left.items() if n <= 0}
+        if not gone:
+            return menu
+        variant_item = {}
+        out = dict(menu)
+        variants = {}
+        for k, v in (menu.get("variants") or {}).items():
+            variant_item[str(v.get("id", k))] = int(v.get("item_id") or 0)
+            variants[k] = {**v, "available": False} if int(v.get("item_id") or 0) in gone else v
+        out["variants"] = variants
+        out["items"] = [
+            {**item, "available": False,
+             "variants": [{**v, "available": False} for v in item.get("variants") or []]}
+            if int(item.get("id") or 0) in gone else item
+            for item in menu.get("items") or []
+        ]
+        combos = {}
+        for k, c in (menu.get("combos") or {}).items():
+            parts_gone = any(int(item_id or 0) in gone for item_id, _ in _snap_get(combo_items or {}, c.get("id", k)) or [])
+            groups = [
+                {**g, "options": [
+                    {**o, "available": False} if variant_item.get(str(o.get("variant_id"))) in gone else o
+                    for o in g.get("options") or []
+                ]}
+                for g in c.get("groups") or []
+            ]
+            combos[k] = {**c, "groups": groups, **({"available": False} if parts_gone else {})}
+        out["combos"] = combos
+        return out
+    except Exception:
+        stock_log.exception("could not mark sold-out items on the menu copy; showing it as it is")
+        return menu
+
+
 class Copy:
     """The hub's copy of live, read once per call."""
 
     def __init__(self, store: HubStore) -> None:
         self.store = store
         self.menu: dict = scheduled_menu(store.get_meta("state:menu") or {}, store.get_meta("state:menu_schedule"))
+        stock = store.get_meta("state:stock")
+        if isinstance(stock, dict) and stock.get("counted"):
+            self.menu = stock_menu(self.menu, stock_left(store, self.menu), stock.get("combo_items"))
         self.kitchen: dict = store.get_meta("state:kitchen") or {"variants": {}, "combos": {}}
         self.tables: list = store.get_meta("state:tables") or []
         self.pricing: dict = store.get_meta("state:pricing") or {}

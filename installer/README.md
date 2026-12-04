@@ -67,6 +67,32 @@ The older kitchen page, which only lists bills from the website POS's manual
 offline billing, is at `http://<counter PC address>:8765/kitchen/bills` and asks
 for the kitchen page password.
 
+## Keep it running after a restart or a power cut
+
+The offline server starts when this Windows user signs in, and is checked
+again every five minutes while they are signed in. After a restart (a power
+cut, a Windows update) it stays down until someone signs in, and the tills and
+the kitchen tablet show "Counter PC not reachable" until then. It cannot start
+before sign-in, because its keys are kept in this user's Windows Credential
+Manager, which opens only with that user's sign-in. So on the cafe's counter PC:
+
+1. **Sign in to Windows automatically.** Press Win+R, type `netplwiz`, Enter.
+   Untick "Users must enter a user name and password to use this computer",
+   click OK and type the Windows password twice. If that box is missing, first
+   turn off Settings, Accounts, Sign-in options, "Require Windows Hello sign-in
+   for Microsoft accounts". (Microsoft's free Autologon tool does the same.)
+2. **Power back on by itself after a power cut.** In the PC's BIOS or UEFI
+   setup, set "Restore on AC power loss" (or "AC power recovery") to "Power On".
+3. **Keep Windows updates out of opening hours.** Settings, Update & Security,
+   Windows Update, "Change active hours": set them to cover the cafe's hours.
+4. **A small UPS** for the counter PC and the Wi-Fi router keeps both running
+   through short power cuts. Without power to the router, the tablets and tills
+   cannot reach the counter PC either.
+
+Nothing done at the counter PC is lost in a restart: outage bills, sign-ins,
+staff passwords and the menu copy are all saved on disk, and bills waiting for
+live are sent once it is back.
+
 ## Where things are
 
 `%LOCALAPPDATA%\CTC Offline Server\`

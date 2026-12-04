@@ -60,7 +60,7 @@ def apply_state(store: HubStore, state: dict, asked_at: str | None = None) -> No
     # dropped, unless the hub still has a change of its own on them.
     store.mirror_orders(orders, keep_ids=set(), older_than=asked_at)
     for key in ("menu", "kitchen", "tables", "bill", "pricing", "offers", "drawer", "pos_settings", "waiters",
-                "hub_invoice_last", "hub_ref_last", "hub_code_last", "menu_schedule"):
+                "hub_invoice_last", "hub_ref_last", "hub_code_last", "menu_schedule", "stock"):
         store.set_meta(f"state:{key}", state.get(key))
     store.set_meta("state:day_key", state.get("day_key"))
     # How far this PC's clock is from live's. A clock that is off stamps the
