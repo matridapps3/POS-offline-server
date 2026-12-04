@@ -59,8 +59,13 @@ switch the POS to offline billing; the red strip should say
 ## Kitchen tablet
 
 On the tablet, on the same Wi-Fi, open `http://<counter PC address>:8765/kitchen`
-and enter the kitchen password. The counter PC's address is shown by `ipconfig`
-(IPv4 Address).
+and sign in with the kitchen login. It opens the POS's own Kitchen Display
+through this PC, so it keeps working during an outage. The counter PC's address
+is shown by `ipconfig` (IPv4 Address).
+
+The older kitchen page, which only lists bills from the website POS's manual
+offline billing, is at `http://<counter PC address>:8765/kitchen/bills` and asks
+for the kitchen page password.
 
 ## Where things are
 

@@ -430,6 +430,9 @@ def public(order: dict) -> dict:
     """The order as the POS reads it: live's shape, the hub's notes left in."""
     out = dict(order)
     out.pop("delivery_otp", None)
+    # Money taken method by method, as live hands it out (hydrateMany,
+    # paid_by_method), so a split bill reads "Cash + UPI" offline too.
+    out["paid_by_method"] = {m: v for m, v in amount_paid_by_method(order).items() if v > 0}
     return out
 
 

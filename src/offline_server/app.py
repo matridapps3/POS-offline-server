@@ -38,9 +38,10 @@ LOOPBACK = {"127.0.0.1", "::1", "localhost", "testclient"}
 # points its own domain at 127.0.0.1 (DNS rebinding) arrives from this PC but
 # under its own name, and is turned away.
 LOCAL_NAMES = {"127.0.0.1", "localhost", "[::1]", "testserver"}
-# The kitchen page itself holds no data, so a tablet can load it and then be
-# asked for the password; everything it fetches afterwards needs the password.
-OPEN_TO_LAN = {"/kitchen"}
+# The kitchen pages themselves hold no data, so a tablet can load them: /kitchen
+# only sends it on to the POS (whose /api calls need a staff sign-in), and the
+# older bills page asks for the password before it fetches anything.
+OPEN_TO_LAN = {"/kitchen", "/kitchen/bills"}
 PASSWORD_HEADER = "x-offline-password"
 
 
